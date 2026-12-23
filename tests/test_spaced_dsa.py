@@ -441,6 +441,35 @@ class TestSpacedDSADaemon(unittest.TestCase):
         self.assertEqual(spec["slug"], "trapping-rain-water")
         self.assertIn("special — stretch challenge", mock_wa.call_args.args[0])
 
+    def test_replenish_adds_two_bonus_and_new_special_on_completion(self):
+        ext_catalog = SAMPLE_CATALOG + [
+            {"order": 8, "slug": "trapping-rain-water", "title": "Trapping Rain Water", "difficulty": "Hard", "concepts": ["Array", "Two Pointers", "Stack", "Dynamic Programming"], "leetcode_url": "https://leetcode.com/problems/trapping-rain-water/"},
+            {"order": 9, "slug": "word-ladder", "title": "Word Ladder", "difficulty": "Hard", "concepts": ["Graph", "BFS", "String"], "leetcode_url": "https://leetcode.com/problems/word-ladder/"},
+            {"order": 10, "slug": "merge-intervals", "title": "Merge Intervals", "difficulty": "Medium", "concepts": ["Array", "Sorting"], "leetcode_url": "https://leetcode.com/problems/merge-intervals/"},
+            {"order": 11, "slug": "longest-increasing-subsequence", "title": "Longest Increasing Subsequence", "difficulty": "Medium", "concepts": ["Dynamic Programming", "Binary Search"], "leetcode_url": "https://leetcode.com/problems/longest-increasing-subsequence/"},
+        ]
+        today = dt.date.today().isoformat()
+        for slug, stype in [("3sum", "progressive"), ("number-of-islands", "progressive"), ("coin-change", "progressive"), ("trapping-rain-water", "special")]:
+            self.conn.execute("INSERT INTO daily_slate (date, slug, slot_type, status) VALUES (?, ?, ?, 'solved')", (today, slug, stype))
+            self.conn.execute("INSERT INTO solved (slug, solved_at) VALUES (?, ?)", (slug, time.time()))
+        self.conn.commit()
+
+        with patch("spaced_dsa.notifier.send_whatsapp") as mock_wa:
+            scheduler.check_and_replenish_slate(self.conn, ext_catalog, dry_run=False)
+            mock_wa.assert_called_once()
+
+        rows = self.conn.execute("SELECT slot_type, status FROM daily_slate WHERE date = ? AND status = 'pending'", (today,)).fetchall()
+        types = [r["slot_type"] for r in rows]
+        self.assertEqual(types.count("bonus"), 2)
+        self.assertEqual(types.count("special"), 1)
+
+        # Solving the 2 bonus + 2nd special must NOT unlock more problems (daily cap: 5 regular + 2 special)
+        self.conn.execute("UPDATE daily_slate SET status = 'solved' WHERE date = ?", (today,))
+        self.conn.commit()
+        with patch("spaced_dsa.notifier.send_whatsapp") as mock_wa2:
+            scheduler.check_and_replenish_slate(self.conn, ext_catalog, dry_run=False)
+            mock_wa2.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

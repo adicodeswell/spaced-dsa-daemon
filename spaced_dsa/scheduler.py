@@ -200,6 +200,63 @@ def generate_daily_slate(conn, catalog, dry_run: bool = False):
     notifier.send_whatsapp("\n".join(lines), dry_run=dry_run)
 
 
+def check_and_replenish_slate(conn, catalog, dry_run: bool = False):
+    """Auto-queue 2 bonus problems if all 3+ regular dailies are solved, and 1 new special if special is solved."""
+    today = dt.date.today().isoformat()
+    rows = conn.execute("SELECT slug, slot_type, status FROM daily_slate WHERE date = ?", (today,)).fetchall()
+    if not rows:
+        return
+
+    now = time.time()
+    solved_slugs = {r["slug"] for r in conn.execute("SELECT slug FROM solved").fetchall()}
+    slate_slugs = {r["slug"] for r in rows}
+    unsolved = [p for p in catalog if p["slug"] not in solved_slugs and p["slug"] not in slate_slugs]
+    if not unsolved:
+        return
+
+    concept_rows = conn.execute("SELECT * FROM concepts").fetchall()
+    need_map, retr_map, skip_map = {}, {}, {}
+    for r in concept_rows:
+        need, retr = concept_need(r, now)
+        need_map[r["name"]] = need
+        retr_map[r["name"]] = retr
+        skip_map[r["name"]] = r["skips"]
+
+    added = []
+    regular = [r for r in rows if r["slot_type"] != "special"]
+    # Partitioned 3 + 2: unlock 2 bonus once the initial 3 regular problems are all solved (max 5/day)
+    if len(regular) == 3 and all(r["status"] == "solved" for r in regular):
+        pool = sorted(unsolved, key=lambda p: score_problem(p, need_map, retr_map, skip_map, True, False), reverse=True)
+        for pick in pool[:2]:
+            added.append(("bonus", pick))
+            slate_slugs.add(pick["slug"])
+
+    specials = [r for r in rows if r["slot_type"] == "special"]
+    # Max 2 special problems per day, served 1 at a time
+    if len(specials) == 1 and specials[0]["status"] == "solved":
+        rem = [p for p in unsolved if p["slug"] not in slate_slugs]
+        nxt = pick_special_problem(rem, need_map, conn)
+        if nxt:
+            added.append(("special", nxt))
+
+    if not added:
+        return
+    if not dry_run:
+        for slot_type, p in added:
+            conn.execute(
+                "INSERT OR IGNORE INTO daily_slate (date, slug, slot_type, status) VALUES (?, ?, ?, 'pending')",
+                (today, p["slug"], slot_type),
+            )
+        conn.commit()
+
+    lines = [f"*SpacedDSA Bonus Unlock ({today})*"]
+    for i, (slot_type, p) in enumerate(added, 1):
+        tags = ", ".join(p["concepts"][:3])
+        label = "special — stretch challenge" if slot_type == "special" else "bonus"
+        lines.append(f"\n{i}. *{p['title']}* [{p['difficulty']}] ({label})\n   Topics: {tags}\n   {p['leetcode_url']}")
+    notifier.send_whatsapp("\n".join(lines), dry_run=dry_run)
+
+
 def send_reminder(conn, catalog, dry_run: bool = False):
     leetcode.sync_leetcode(conn, catalog, dry_run=dry_run)
     today = dt.date.today().isoformat()
@@ -217,6 +274,63 @@ def send_reminder(conn, catalog, dry_run: bool = False):
         p = by_slug.get(r["slug"])
         if p:
             lines.append(f"{i}. *{p['title']}* [{p['difficulty']}] - {p['leetcode_url']}")
+    notifier.send_whatsapp("\n".join(lines), dry_run=dry_run)
+
+
+def check_and_replenish_slate(conn, catalog, dry_run: bool = False):
+    """Auto-queue 2 bonus problems if all 3+ regular dailies are solved, and 1 new special if special is solved."""
+    today = dt.date.today().isoformat()
+    rows = conn.execute("SELECT slug, slot_type, status FROM daily_slate WHERE date = ?", (today,)).fetchall()
+    if not rows:
+        return
+
+    now = time.time()
+    solved_slugs = {r["slug"] for r in conn.execute("SELECT slug FROM solved").fetchall()}
+    slate_slugs = {r["slug"] for r in rows}
+    unsolved = [p for p in catalog if p["slug"] not in solved_slugs and p["slug"] not in slate_slugs]
+    if not unsolved:
+        return
+
+    concept_rows = conn.execute("SELECT * FROM concepts").fetchall()
+    need_map, retr_map, skip_map = {}, {}, {}
+    for r in concept_rows:
+        need, retr = concept_need(r, now)
+        need_map[r["name"]] = need
+        retr_map[r["name"]] = retr
+        skip_map[r["name"]] = r["skips"]
+
+    added = []
+    regular = [r for r in rows if r["slot_type"] != "special"]
+    # Partitioned 3 + 2: unlock 2 bonus once the initial 3 regular problems are all solved (max 5/day)
+    if len(regular) == 3 and all(r["status"] == "solved" for r in regular):
+        pool = sorted(unsolved, key=lambda p: score_problem(p, need_map, retr_map, skip_map, True, False), reverse=True)
+        for pick in pool[:2]:
+            added.append(("bonus", pick))
+            slate_slugs.add(pick["slug"])
+
+    specials = [r for r in rows if r["slot_type"] == "special"]
+    # Max 2 special problems per day, served 1 at a time
+    if len(specials) == 1 and specials[0]["status"] == "solved":
+        rem = [p for p in unsolved if p["slug"] not in slate_slugs]
+        nxt = pick_special_problem(rem, need_map, conn)
+        if nxt:
+            added.append(("special", nxt))
+
+    if not added:
+        return
+    if not dry_run:
+        for slot_type, p in added:
+            conn.execute(
+                "INSERT OR IGNORE INTO daily_slate (date, slug, slot_type, status) VALUES (?, ?, ?, 'pending')",
+                (today, p["slug"], slot_type),
+            )
+        conn.commit()
+
+    lines = [f"*SpacedDSA Bonus Unlock ({today})*"]
+    for i, (slot_type, p) in enumerate(added, 1):
+        tags = ", ".join(p["concepts"][:3])
+        label = "special — stretch challenge" if slot_type == "special" else "bonus"
+        lines.append(f"\n{i}. *{p['title']}* [{p['difficulty']}] ({label})\n   Topics: {tags}\n   {p['leetcode_url']}")
     notifier.send_whatsapp("\n".join(lines), dry_run=dry_run)
 
 

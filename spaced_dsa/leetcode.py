@@ -166,6 +166,7 @@ def sync_leetcode(conn, catalog, dry_run: bool = False):
                     (msg_sid, p["slug"], time.time()),
                 )
         conn.commit()
+        scheduler.check_and_replenish_slate(conn, catalog, dry_run=dry_run)
     poll_telegram_callbacks(conn, catalog, dry_run=dry_run)
     poll_twilio_replies(conn, catalog, dry_run=dry_run)
 
