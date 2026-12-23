@@ -40,7 +40,7 @@ def compute_unlocked_tier(conn) -> int:
 
 def problem_tier(prob: dict) -> int:
     tags = prob.get("concepts", [])
-    return max((config.CONCEPT_TIERS.get(c, 1) for c in tags), default=1)
+    return max((config.CONCEPT_TIERS.get(c, 3) for c in tags), default=3)
 
 
 def is_problem_allowed(prob: dict, unlocked_tier: int) -> bool:

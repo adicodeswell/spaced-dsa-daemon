@@ -117,19 +117,20 @@ def backfill_leetcode(conn, catalog):
         slugs = [s["titleSlug"] for s in fetch_leetcode_recent_ac(username, limit=20)]
 
     now = time.time()
+    backfill_ts = now - 14 * 86400 if used_full else now
     added = 0
     for slug in slugs:
         if not conn.execute("SELECT 1 FROM solved WHERE slug = ?", (slug,)).fetchone():
             conn.execute(
                 "INSERT INTO solved (slug, solved_at, source) VALUES (?, ?, ?)",
-                (slug, now, "backfill" if used_full else "leetcode_recent"),
+                (slug, backfill_ts, "backfill" if used_full else "leetcode_recent"),
             )
             added += 1
             if slug in by_slug:
                 for c in by_slug[slug]["concepts"]:
                     conn.execute(
                         "UPDATE concepts SET last_practiced = MAX(last_practiced, ?) WHERE name = ?",
-                        (now, c),
+                        (backfill_ts, c),
                     )
     conn.commit()
     mode = "full LEETCODE_SESSION" if used_full else "public recent-20 (set LEETCODE_SESSION in .env for full history)"
@@ -276,6 +277,27 @@ def poll_telegram_callbacks(conn, catalog, dry_run: bool = False):
         uid = upd.get("update_id", 0)
         if uid > max_id:
             max_id = uid
+        msg_obj = upd.get("message")
+        if msg_obj and msg_obj.get("text"):
+            text = msg_obj["text"].strip()
+            chat_id = msg_obj["chat"]["id"]
+            if text and not text.startswith("/start"):
+                ctx = llm.build_llm_context(conn, catalog)
+                reply = llm.call_groq(
+                    f"{ctx}\nUser message from Telegram: '{text}'. "
+                    "Give a concise, helpful 3-line DSA hint or answer without spoiling full code.",
+                    conn=conn,
+                    ttl_hours=24.0,
+                )
+                if reply:
+                    try:
+                        requests.post(
+                            f"https://api.telegram.org/bot{bot_token}/sendMessage",
+                            json={"chat_id": chat_id, "text": reply},
+                            timeout=5,
+                        )
+                    except Exception:
+                        pass
         cb = upd.get("callback_query")
         if not cb:
             continue

@@ -2,6 +2,7 @@
 """CLI entrypoint for SpacedDSA Progressive Daemon."""
 
 import argparse
+import datetime as dt
 
 from spaced_dsa import catalog, config, db, leetcode, llm, scheduler, server
 
@@ -28,6 +29,10 @@ def main():
         leetcode.backfill_leetcode(conn, probs)
     if args.sync:
         leetcode.sync_leetcode(conn, probs, dry_run=args.dry_run)
+        if not args.dry_run and dt.datetime.now().hour >= 5:
+            today = dt.date.today().isoformat()
+            if not conn.execute("SELECT 1 FROM daily_slate WHERE date = ?", (today,)).fetchone():
+                scheduler.generate_daily_slate(conn, probs, dry_run=False)
     if args.daily:
         scheduler.generate_daily_slate(conn, probs, dry_run=args.dry_run)
     if args.remind:

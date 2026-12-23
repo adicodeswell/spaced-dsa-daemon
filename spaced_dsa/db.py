@@ -7,8 +7,9 @@ from spaced_dsa import config
 
 
 def get_db(db_path: Path | None = None):
-    conn = sqlite3.connect(db_path or config.DB_PATH)
+    conn = sqlite3.connect(db_path or config.DB_PATH, timeout=15.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS concepts (
@@ -69,9 +70,12 @@ def seed_concepts(conn, catalog):
 def rollup_previous_skips(conn, catalog, today: str):
     by_slug = {p["slug"]: p for p in catalog}
     pending = conn.execute(
-        "SELECT date, slug FROM daily_slate WHERE date < ? AND status = 'pending'", (today,)
+        "SELECT date, slug, slot_type FROM daily_slate WHERE date < ? AND status = 'pending'", (today,)
     ).fetchall()
+    skipped_followup = False
     for row in pending:
+        if row["slot_type"] == "follow-up":
+            skipped_followup = True
         conn.execute(
             "UPDATE daily_slate SET status = 'skipped' WHERE date = ? AND slug = ?",
             (row["date"], row["slug"]),
@@ -80,4 +84,6 @@ def rollup_previous_skips(conn, catalog, today: str):
         if prob:
             for c in prob["concepts"]:
                 conn.execute("UPDATE concepts SET skips = skips + 1 WHERE name = ?", (c,))
+    if skipped_followup:
+        conn.execute("DELETE FROM meta WHERE key = 'followup_queue'")
     conn.commit()

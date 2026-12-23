@@ -269,8 +269,12 @@ class TestSpacedDSADaemon(unittest.TestCase):
         with patch("spaced_dsa.notifier.send_whatsapp"):
             scheduler.generate_daily_slate(self.conn, SAMPLE_CATALOG, dry_run=False)
         today = dt.date.today().isoformat()
-        slate_slugs = {r["slug"] for r in self.conn.execute("SELECT slug FROM daily_slate WHERE date = ?", (today,)).fetchall()}
-        self.assertTrue(slate_slugs.isdisjoint({"two-sum", "3sum", "coin-change"}))
+        non_rev_slugs = {
+            r["slug"]
+            for r in self.conn.execute("SELECT slug, slot_type FROM daily_slate WHERE date = ?", (today,)).fetchall()
+            if not r["slot_type"].startswith("revise:")
+        }
+        self.assertTrue(non_rev_slugs.isdisjoint({"two-sum", "3sum", "coin-change"}))
 
     def test_installer_helpers_and_windows_mac_linux_schedulers(self):
         import install as inst
@@ -619,6 +623,37 @@ class TestSpacedDSADaemon(unittest.TestCase):
             self.assertEqual(mock_wa.call_count, 2)
         finally:
             config.CATALOG_PATH = orig_cat
+
+    def test_all_catalog_concepts_mapped_and_wal_enabled(self):
+        probs = cat_mod.load_catalog()
+        all_c = {c for p in probs for c in p["concepts"]}
+        unmapped = [c for c in all_c if c not in config.CONCEPT_TIERS]
+        self.assertEqual(unmapped, [])
+        self.assertEqual(scheduler.problem_tier({"concepts": ["Unknown New CP Topic"]}), 3)
+        mode = self.conn.execute("PRAGMA journal_mode").fetchone()[0]
+        self.assertEqual(mode.lower(), "wal")
+
+    def test_telegram_two_way_chat_and_skipped_followup_clears_queue(self):
+        os.environ["TELEGRAM_BOT_TOKEN"] = "123:ABC"
+        try:
+            mock_get = MagicMock(status_code=200)
+            mock_get.json.return_value = {
+                "result": [{"update_id": 77, "message": {"chat": {"id": 99999}, "text": "stuck on DP transition"}}]
+            }
+            with patch("spaced_dsa.leetcode.requests.get", return_value=mock_get), \
+                 patch("spaced_dsa.llm.call_groq", return_value="Define dp[i] clearly."), \
+                 patch("spaced_dsa.leetcode.requests.post", return_value=MagicMock(status_code=200)) as mock_post:
+                leetcode.poll_telegram_callbacks(self.conn, SAMPLE_CATALOG, dry_run=False)
+                self.assertTrue(any(c.args[0].endswith("/sendMessage") for c in mock_post.call_args_list))
+        finally:
+            os.environ.pop("TELEGRAM_BOT_TOKEN", None)
+
+        yesterday = (dt.date.today() - dt.timedelta(days=1)).isoformat()
+        self.conn.execute("INSERT INTO daily_slate (date, slug, slot_type, status) VALUES (?, '3sum', 'follow-up', 'pending')", (yesterday,))
+        self.conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('followup_queue', '4sum')")
+        self.conn.commit()
+        db.rollup_previous_skips(self.conn, SAMPLE_CATALOG, dt.date.today().isoformat())
+        self.assertIsNone(self.conn.execute("SELECT value FROM meta WHERE key = 'followup_queue'").fetchone())
 
 
 if __name__ == "__main__":
