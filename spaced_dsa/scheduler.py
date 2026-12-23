@@ -14,6 +14,46 @@ def concept_need(row, now: float) -> tuple[float, float]:
     return need, retrievability
 
 
+def compute_unlocked_tier(conn) -> int:
+    """Unlock higher topic tiers progressively using generous 40-45% tier mastery or solve count."""
+    total_solved = conn.execute("SELECT COUNT(*) FROM solved").fetchone()[0]
+    rows = conn.execute("SELECT name, last_practiced, stability FROM concepts").fetchall()
+    tier_total = {0: 0, 1: 0, 2: 0, 3: 0, 4: 0}
+    tier_practiced = {0: 0, 1: 0, 2: 0, 3: 0, 4: 0}
+    for r in rows:
+        t = config.CONCEPT_TIERS.get(r["name"], 1)
+        tier_total[t] += 1
+        if r["last_practiced"] > 0 or r["stability"] > 7.0:
+            tier_practiced[t] += 1
+
+    def mastery(t: int) -> float:
+        return tier_practiced[t] / max(1, tier_total[t])
+
+    unlocked = 1
+    if mastery(1) >= 0.40 or total_solved >= 25:
+        unlocked = 2
+    if unlocked >= 2 and (mastery(2) >= 0.40 or total_solved >= 60):
+        unlocked = 3
+    if unlocked >= 3 and (mastery(3) >= 0.45 or total_solved >= 120):
+        unlocked = 4
+    return unlocked
+
+
+def problem_tier(prob: dict) -> int:
+    tags = prob.get("concepts", [])
+    return max((config.CONCEPT_TIERS.get(c, 1) for c in tags), default=1)
+
+
+def is_problem_allowed(prob: dict, unlocked_tier: int, total_solved: int) -> bool:
+    if problem_tier(prob) > unlocked_tier:
+        return False
+    if total_solved < 20 and prob["difficulty"] == "Hard":
+        return False
+    if total_solved < 10 and prob["difficulty"] == "Medium" and prob.get("ac_rate", 50.0) < 42.0:
+        return False
+    return True
+
+
 def score_problem(prob, need_map, retr_map=None, skip_map=None, prefer_medium=True, step_down=False):
     tags = prob.get("concepts", [])
     if not tags:
@@ -28,6 +68,17 @@ def score_problem(prob, need_map, retr_map=None, skip_map=None, prefer_medium=Tr
     else:
         diff_bonus = 1.0
 
+    # Rewarding pacing: boost doable Mediums (ac_rate >= 45%) unless stepping down, and soften brutal traps (< 35%)
+    ac = prob.get("ac_rate", 50.0)
+    if step_down:
+        ac_mult = 1.0
+    elif diff == "Medium" and ac >= 45.0:
+        ac_mult = 1.25
+    elif ac < 35.0:
+        ac_mult = 0.75
+    else:
+        ac_mult = 1.0
+
     readiness = 1.0
     if retr_map is not None:
         for c in tags:
@@ -37,7 +88,7 @@ def score_problem(prob, need_map, retr_map=None, skip_map=None, prefer_medium=Tr
                     break
 
     curriculum_bias = max(0.0, 1.0 - prob["order"] / 2000.0)
-    return ((0.7 * max_need + 0.3 * avg_need) * diff_bonus * readiness) + curriculum_bias
+    return ((0.7 * max_need + 0.3 * avg_need) * diff_bonus * ac_mult * readiness) + curriculum_bias
 
 
 def pick_special_problem(unsolved, need_map, conn):
@@ -87,7 +138,10 @@ def generate_daily_slate(conn, catalog, dry_run: bool = False):
         retr_map[r["name"]] = retr
         skip_map[r["name"]] = r["skips"]
 
-    unsolved = [p for p in catalog if p["slug"] not in solved_slugs]
+    unsolved_all = [p for p in catalog if p["slug"] not in solved_slugs]
+    unlocked_tier = compute_unlocked_tier(conn)
+    total_solved = len(solved_slugs)
+    unsolved = [p for p in unsolved_all if is_problem_allowed(p, unlocked_tier, total_solved)] or unsolved_all
     chosen = []
     chosen_slugs = set()
 
@@ -225,8 +279,20 @@ def check_and_replenish_slate(conn, catalog, dry_run: bool = False):
     added = []
     regular = [r for r in rows if r["slot_type"] != "special"]
     # Partitioned 3 + 2: unlock 2 bonus once the initial 3 regular problems are all solved (max 5/day)
+    # Bonus 2 must be equal or harder than the initial 3 (higher/equal difficulty rank & <= avg ac_rate)
     if len(regular) == 3 and all(r["status"] == "solved" for r in regular):
-        pool = sorted(unsolved, key=lambda p: score_problem(p, need_map, retr_map, skip_map, True, False), reverse=True)
+        by_slug = {p["slug"]: p for p in catalog}
+        init_probs = [by_slug[r["slug"]] for r in regular if r["slug"] in by_slug]
+        max_init_rank = max((config.DIFF_RANK.get(p["difficulty"], 2) for p in init_probs), default=2)
+        avg_init_ac = sum(p.get("ac_rate", 50.0) for p in init_probs) / max(1, len(init_probs))
+        unlocked_tier = compute_unlocked_tier(conn)
+        eligible = [
+            p for p in unsolved
+            if is_problem_allowed(p, unlocked_tier, len(solved_slugs))
+            and config.DIFF_RANK.get(p["difficulty"], 2) >= max_init_rank
+            and p.get("ac_rate", 50.0) <= avg_init_ac + 5.0
+        ] or unsolved
+        pool = sorted(eligible, key=lambda p: score_problem(p, need_map, retr_map, skip_map, True, False), reverse=True)
         for pick in pool[:2]:
             added.append(("bonus", pick))
             slate_slugs.add(pick["slug"])
@@ -253,7 +319,8 @@ def check_and_replenish_slate(conn, catalog, dry_run: bool = False):
     for i, (slot_type, p) in enumerate(added, 1):
         tags = ", ".join(p["concepts"][:3])
         label = "special — stretch challenge" if slot_type == "special" else "bonus"
-        lines.append(f"\n{i}. *{p['title']}* [{p['difficulty']}] ({label})\n   Topics: {tags}\n   {p['leetcode_url']}")
+        url = p.get("leetcode_url") or f"https://leetcode.com/problems/{p['slug']}/"
+        lines.append(f"\n{i}. *{p['title']}* [{p['difficulty']}] ({label})\n   Topics: {tags}\n   {url}")
     notifier.send_whatsapp("\n".join(lines), dry_run=dry_run)
 
 
@@ -302,8 +369,20 @@ def check_and_replenish_slate(conn, catalog, dry_run: bool = False):
     added = []
     regular = [r for r in rows if r["slot_type"] != "special"]
     # Partitioned 3 + 2: unlock 2 bonus once the initial 3 regular problems are all solved (max 5/day)
+    # Bonus 2 must be equal or harder than the initial 3 (higher/equal difficulty rank & <= avg ac_rate)
     if len(regular) == 3 and all(r["status"] == "solved" for r in regular):
-        pool = sorted(unsolved, key=lambda p: score_problem(p, need_map, retr_map, skip_map, True, False), reverse=True)
+        by_slug = {p["slug"]: p for p in catalog}
+        init_probs = [by_slug[r["slug"]] for r in regular if r["slug"] in by_slug]
+        max_init_rank = max((config.DIFF_RANK.get(p["difficulty"], 2) for p in init_probs), default=2)
+        avg_init_ac = sum(p.get("ac_rate", 50.0) for p in init_probs) / max(1, len(init_probs))
+        unlocked_tier = compute_unlocked_tier(conn)
+        eligible = [
+            p for p in unsolved
+            if is_problem_allowed(p, unlocked_tier, len(solved_slugs))
+            and config.DIFF_RANK.get(p["difficulty"], 2) >= max_init_rank
+            and p.get("ac_rate", 50.0) <= avg_init_ac + 5.0
+        ] or unsolved
+        pool = sorted(eligible, key=lambda p: score_problem(p, need_map, retr_map, skip_map, True, False), reverse=True)
         for pick in pool[:2]:
             added.append(("bonus", pick))
             slate_slugs.add(pick["slug"])
@@ -330,7 +409,8 @@ def check_and_replenish_slate(conn, catalog, dry_run: bool = False):
     for i, (slot_type, p) in enumerate(added, 1):
         tags = ", ".join(p["concepts"][:3])
         label = "special — stretch challenge" if slot_type == "special" else "bonus"
-        lines.append(f"\n{i}. *{p['title']}* [{p['difficulty']}] ({label})\n   Topics: {tags}\n   {p['leetcode_url']}")
+        url = p.get("leetcode_url") or f"https://leetcode.com/problems/{p['slug']}/"
+        lines.append(f"\n{i}. *{p['title']}* [{p['difficulty']}] ({label})\n   Topics: {tags}\n   {url}")
     notifier.send_whatsapp("\n".join(lines), dry_run=dry_run)
 
 

@@ -59,8 +59,8 @@ SpacedDSA separates **deterministic scheduling** (SQLite + FSRS/avoidance math) 
 │ Local Storage & Modular Packages                                    │
 │ • spaced_dsa/    (config, catalog, db, leetcode, llm, notifier,     │
 │                   scheduler)                                        │
-│ • data/problems.json  (697 pure-DSA problems: slug, difficulty, tags) │
-│ • tests/test_spaced_dsa.py  (26 unit & CLI tests)                   │
+│ • data/problems.json  (646 free pure-DSA problems: 109 Easy, 407 Med, 130 Hard) │
+│ • tests/test_spaced_dsa.py  (30 unit & CLI tests)                   │
 │ • state.db (SQLite)                                                 │
 │   ├─ concepts    (name, stability, last_practiced, skips)           │
 │   ├─ solved      (slug, solved_at, source)                          │

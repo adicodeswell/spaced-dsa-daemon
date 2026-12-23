@@ -5,6 +5,7 @@ import os
 import time
 import requests
 
+from spaced_dsa import catalog as cat_mod
 from spaced_dsa import notifier, scheduler
 
 
@@ -25,6 +26,42 @@ def fetch_leetcode_recent_ac(username: str, limit: int = 20):
     )
     resp.raise_for_status()
     return resp.json().get("data", {}).get("recentAcSubmissionList") or []
+
+
+def fetch_question_details(slug: str) -> dict | None:
+    """Fetch metadata for an unknown LeetCode problem so it can be added to problems.json."""
+    query = """
+    query($titleSlug: String!) {
+      question(titleSlug: $titleSlug) {
+        title
+        titleSlug
+        difficulty
+        acRate
+        isPaidOnly
+        topicTags { name }
+      }
+    }
+    """
+    try:
+        resp = requests.post(
+            "https://leetcode.com/graphql",
+            json={"query": query, "variables": {"titleSlug": slug}},
+            timeout=10,
+        )
+        resp.raise_for_status()
+        q = resp.json().get("data", {}).get("question")
+        if not q:
+            return None
+        return {
+            "slug": q["titleSlug"],
+            "title": q["title"],
+            "difficulty": q["difficulty"],
+            "ac_rate": round(float(q.get("acRate", 50.0)), 1),
+            "paid_only": bool(q.get("isPaidOnly", False)),
+            "concepts": [t["name"] for t in q.get("topicTags", [])],
+        }
+    except Exception:
+        return None
 
 
 def fetch_all_solved_slugs() -> list[str]:
@@ -112,6 +149,14 @@ def sync_leetcode(conn, catalog, dry_run: bool = False):
         existing = conn.execute("SELECT 1 FROM solved WHERE slug = ?", (slug,)).fetchone()
 
         if not existing:
+            if slug not in by_slug:
+                details = fetch_question_details(slug)
+                if details:
+                    added_prob = cat_mod.add_problem_if_missing(catalog, details)
+                    if added_prob:
+                        by_slug[slug] = added_prob
+                        for c in added_prob["concepts"]:
+                            conn.execute("INSERT OR IGNORE INTO concepts (name) VALUES (?)", (c,))
             conn.execute(
                 "INSERT INTO solved (slug, solved_at, source) VALUES (?, ?, 'leetcode')",
                 (slug, ts),

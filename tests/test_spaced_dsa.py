@@ -40,11 +40,12 @@ class TestSpacedDSADaemon(unittest.TestCase):
 
     def test_catalog_exists_and_sanitized(self):
         probs = cat_mod.load_catalog()
-        self.assertGreaterEqual(len(probs), 680)
+        self.assertGreaterEqual(len(probs), 640)
         diffs = {p["difficulty"] for p in probs}
         self.assertEqual(diffs, {"Easy", "Medium", "Hard"})
         for p in probs:
             self.assertTrue(set(p["concepts"]).isdisjoint(cat_mod.NON_DSA_TAGS))
+            self.assertFalse(p.get("paid_only", False))
         for py_file in Path(config.BASE_DIR / "spaced_dsa").glob("*.py"):
             txt = py_file.read_text(encoding="utf-8").lower()
             self.assertNotIn("algomaster", txt)
@@ -82,6 +83,8 @@ class TestSpacedDSADaemon(unittest.TestCase):
         )
 
     def test_rollup_skips_and_forced_focus_in_daily_slate(self):
+        for i in range(60):
+            self.conn.execute("INSERT INTO solved (slug, solved_at) VALUES (?, ?)", (f"pre-{i}", time.time()))
         yesterday = (dt.date.today() - dt.timedelta(days=1)).isoformat()
         self.conn.execute("INSERT INTO daily_slate (date, slug, slot_type, status) VALUES (?, 'number-of-islands', 'progressive', 'pending')", (yesterday,))
         self.conn.execute("UPDATE concepts SET skips = 1 WHERE name = 'Graph'")
@@ -433,6 +436,9 @@ class TestSpacedDSADaemon(unittest.TestCase):
             os.environ.pop("TELEGRAM_CHAT_ID", None)
 
     def test_special_problem_is_fourth_slot_and_prefers_hard(self):
+        for i in range(60):
+            self.conn.execute("INSERT INTO solved (slug, solved_at) VALUES (?, ?)", (f"pre-{i}", time.time()))
+        self.conn.commit()
         ext_catalog = SAMPLE_CATALOG + [
             {"order": 8, "slug": "trapping-rain-water", "title": "Trapping Rain Water", "difficulty": "Hard", "concepts": ["Array", "Two Pointers", "Stack", "Dynamic Programming"], "leetcode_url": "https://leetcode.com/problems/trapping-rain-water/"},
         ]
@@ -452,6 +458,8 @@ class TestSpacedDSADaemon(unittest.TestCase):
             {"order": 11, "slug": "longest-increasing-subsequence", "title": "Longest Increasing Subsequence", "difficulty": "Medium", "concepts": ["Dynamic Programming", "Binary Search"], "leetcode_url": "https://leetcode.com/problems/longest-increasing-subsequence/"},
         ]
         today = dt.date.today().isoformat()
+        for i in range(60):
+            self.conn.execute("INSERT INTO solved (slug, solved_at) VALUES (?, ?)", (f"pre-{i}", time.time()))
         for slug, stype in [("3sum", "progressive"), ("number-of-islands", "progressive"), ("coin-change", "progressive"), ("trapping-rain-water", "special")]:
             self.conn.execute("INSERT INTO daily_slate (date, slug, slot_type, status) VALUES (?, ?, ?, 'solved')", (today, slug, stype))
             self.conn.execute("INSERT INTO solved (slug, solved_at) VALUES (?, ?)", (slug, time.time()))
@@ -511,6 +519,77 @@ class TestSpacedDSADaemon(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+    def test_catalog_excludes_premium_problems(self):
+        tmp_cat = Path(self.tmp.name) / "paid_cat.json"
+        tmp_cat.write_text(
+            json.dumps([
+                {"order": 1, "slug": "minimum-knight-moves", "title": "Minimum Knight Moves", "difficulty": "Medium", "paid_only": True, "concepts": ["BFS"]},
+                {"order": 2, "slug": "two-sum", "title": "Two Sum", "difficulty": "Easy", "paid_only": False, "concepts": ["Array"]},
+            ]),
+            encoding="utf-8",
+        )
+        loaded = cat_mod.load_catalog(tmp_cat)
+        self.assertEqual([p["slug"] for p in loaded], ["two-sum"])
+
+    def test_beginner_gating_blocks_hard_dp_graph_and_keeps_easy_topics_for_advanced(self):
+        dp_prob = {"order": 6, "slug": "coin-change", "difficulty": "Medium", "ac_rate": 45.0, "concepts": ["Dynamic Programming"]}
+        hard_prob = {"order": 8, "slug": "trapping-rain-water", "difficulty": "Hard", "ac_rate": 62.0, "concepts": ["Stack", "Two Pointers"]}
+        easy_prob = {"order": 1, "slug": "two-sum", "difficulty": "Easy", "ac_rate": 54.0, "concepts": ["Array"]}
+
+        # Beginner (0 solved) -> Tier 1 unlocked; Hard and Tier 3 DP blocked, Easy allowed
+        self.assertEqual(scheduler.compute_unlocked_tier(self.conn), 1)
+        self.assertFalse(scheduler.is_problem_allowed(dp_prob, 1, 0))
+        self.assertFalse(scheduler.is_problem_allowed(hard_prob, 1, 0))
+        self.assertTrue(scheduler.is_problem_allowed(easy_prob, 1, 0))
+
+        # Advanced (130 solved) -> Tier 4 unlocked, AND Tier 0 Easy topics stay allowed
+        for i in range(130):
+            self.conn.execute("INSERT INTO solved (slug, solved_at) VALUES (?, ?)", (f"p-{i}", time.time()))
+        self.conn.commit()
+        unlocked = scheduler.compute_unlocked_tier(self.conn)
+        self.assertEqual(unlocked, 4)
+        self.assertTrue(scheduler.is_problem_allowed(dp_prob, unlocked, 130))
+        self.assertTrue(scheduler.is_problem_allowed(hard_prob, unlocked, 130))
+        self.assertTrue(scheduler.is_problem_allowed(easy_prob, unlocked, 130))
+
+    def test_bonus_two_problems_are_equal_or_harder_than_first_three(self):
+        ext_catalog = [
+            {"order": 1, "slug": "p1", "title": "P1", "difficulty": "Medium", "ac_rate": 58.0, "concepts": ["Array"]},
+            {"order": 2, "slug": "p2", "title": "P2", "difficulty": "Medium", "ac_rate": 56.0, "concepts": ["Array"]},
+            {"order": 3, "slug": "p3", "title": "P3", "difficulty": "Medium", "ac_rate": 55.0, "concepts": ["Array"]},
+            {"order": 4, "slug": "easy-one", "title": "Easy One", "difficulty": "Easy", "ac_rate": 75.0, "concepts": ["Array"]},
+            {"order": 5, "slug": "harder-med", "title": "Harder Med", "difficulty": "Medium", "ac_rate": 41.0, "concepts": ["Array"]},
+            {"order": 6, "slug": "hard-boss", "title": "Hard Boss", "difficulty": "Hard", "ac_rate": 38.0, "concepts": ["Array"]},
+        ]
+        today = dt.date.today().isoformat()
+        for s in ("p1", "p2", "p3"):
+            self.conn.execute("INSERT INTO daily_slate (date, slug, slot_type, status) VALUES (?, ?, 'progressive', 'solved')", (today, s))
+            self.conn.execute("INSERT INTO solved (slug, solved_at) VALUES (?, ?)", (s, time.time()))
+        self.conn.commit()
+        with patch("spaced_dsa.notifier.send_whatsapp"):
+            scheduler.check_and_replenish_slate(self.conn, ext_catalog, dry_run=False)
+        bonus_slugs = {r["slug"] for r in self.conn.execute("SELECT slug FROM daily_slate WHERE date = ? AND slot_type = 'bonus'", (today,)).fetchall()}
+        self.assertEqual(bonus_slugs, {"harder-med", "hard-boss"})
+
+    def test_sync_auto_ingests_unknown_solved_problem_into_catalog(self):
+        tmp_cat = Path(self.tmp.name) / "ingest_cat.json"
+        tmp_cat.write_text(json.dumps(SAMPLE_CATALOG), encoding="utf-8")
+        orig_cat = config.CATALOG_PATH
+        config.CATALOG_PATH = tmp_cat
+        try:
+            local_cat = cat_mod.load_catalog(tmp_cat)
+            fake_ac = [{"title": "LRU Cache", "titleSlug": "lru-cache", "timestamp": str(int(time.time()))}]
+            fake_details = {"slug": "lru-cache", "title": "LRU Cache", "difficulty": "Medium", "ac_rate": 44.0, "paid_only": False, "concepts": ["Hash Table", "Linked List", "Design"]}
+            with patch.object(leetcode, "fetch_leetcode_recent_ac", return_value=fake_ac), \
+                 patch.object(leetcode, "fetch_question_details", return_value=fake_details), \
+                 patch("spaced_dsa.notifier.send_whatsapp", return_value="SM_INGEST") as mock_wa:
+                leetcode.sync_leetcode(self.conn, local_cat, dry_run=False)
+            self.assertTrue(any(p["slug"] == "lru-cache" for p in local_cat))
+            self.assertIn("lru-cache", tmp_cat.read_text(encoding="utf-8"))
+            self.assertEqual(mock_wa.call_count, 2)
+        finally:
+            config.CATALOG_PATH = orig_cat
 
 
 if __name__ == "__main__":
