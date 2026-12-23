@@ -262,8 +262,8 @@ class TestSpacedDSADaemon(unittest.TestCase):
     def test_installer_helpers_and_windows_mac_linux_schedulers(self):
         import install as inst
 
-        self.assertEqual(inst.normalize_whatsapp_number("9821709422"), "whatsapp:+9821709422")
-        self.assertEqual(inst.normalize_whatsapp_number("+919821709422"), "whatsapp:+919821709422")
+        self.assertEqual(inst.normalize_whatsapp_number("1234567890"), "whatsapp:+1234567890")
+        self.assertEqual(inst.normalize_whatsapp_number("+911234567890"), "whatsapp:+911234567890")
         self.assertEqual(inst.normalize_whatsapp_number("whatsapp:+14155238886"), "whatsapp:+14155238886")
 
         env_file = Path(self.tmp.name) / ".env"

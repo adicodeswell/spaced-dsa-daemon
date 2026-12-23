@@ -163,7 +163,7 @@ def main():
     print("\n4) Notification Channel (Required)")
     print("   Choose how you want to receive daily problems & feedback prompts:")
     print("     [1] Telegram Bot (Recommended — Simpler, free forever, native clickable 1-5 buttons)")
-    print("     [2] WhatsApp via Twilio (More setup: requires Twilio account, 72h sandbox code, text replies)")
+    print("     [2] WhatsApp (Choose this if you don't use Telegram or prefer WhatsApp — requires Twilio setup)")
     choice = prompt_required(
         "   Enter 1 for Telegram or 2 for Twilio WhatsApp [1]: ",
         validator=lambda v: v in ("1", "2"),
@@ -208,7 +208,7 @@ def main():
         )
         user_to = normalize_whatsapp_number(
             prompt_required(
-                "   Your WhatsApp number with country code (e.g. +919821709422): ",
+                "   Your WhatsApp number with country code (e.g. +91XXXXXXXXXX): ",
                 error_msg="Enter your WhatsApp number including country code.",
             )
         )
