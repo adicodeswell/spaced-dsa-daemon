@@ -282,22 +282,38 @@ def poll_telegram_callbacks(conn, catalog, dry_run: bool = False):
             text = msg_obj["text"].strip()
             chat_id = msg_obj["chat"]["id"]
             if text and not text.startswith("/start"):
-                ctx = llm.build_llm_context(conn, catalog)
-                reply = llm.call_groq(
-                    f"{ctx}\nUser message from Telegram: '{text}'. "
-                    "Give a concise, helpful 3-line DSA hint or answer without spoiling full code.",
-                    conn=conn,
-                    ttl_hours=24.0,
-                )
+                low = text.lower()
+                if any(k in low for k in ("problem", "question", "/next", "/problem")):
+                    pick = scheduler.pick_next_problem_for_user(conn, catalog)
+                    if pick:
+                        tags = ", ".join(pick["concepts"][:3])
+                        url = pick.get("leetcode_url") or f"https://leetcode.com/problems/{pick['slug']}/"
+                        reply = f"*Recommended for you:* *{pick['title']}* [{pick['difficulty']}]\nTopics: {tags}\n{url}"
+                    else:
+                        reply = "You've solved every problem in the catalog!"
+                else:
+                    ctx = llm.build_llm_context(conn, catalog)
+                    reply = llm.call_groq(
+                        f"{ctx}\nUser message from Telegram: '{text}'. "
+                        "Give a concise, helpful 3-line DSA hint or answer without spoiling full code.",
+                        conn=conn,
+                        ttl_hours=24.0,
+                    )
                 if reply:
                     try:
-                        requests.post(
+                        r = requests.post(
                             f"https://api.telegram.org/bot{bot_token}/sendMessage",
-                            json={"chat_id": chat_id, "text": reply},
+                            json={"chat_id": chat_id, "text": reply, "parse_mode": "Markdown"},
                             timeout=5,
                         )
-                    except Exception:
-                        pass
+                        if r.status_code >= 300:
+                            requests.post(
+                                f"https://api.telegram.org/bot{bot_token}/sendMessage",
+                                json={"chat_id": chat_id, "text": reply},
+                                timeout=5,
+                            )
+                    except Exception as e:
+                        print(f"Telegram reply error: {e}")
         cb = upd.get("callback_query")
         if not cb:
             continue

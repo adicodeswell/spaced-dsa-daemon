@@ -655,6 +655,23 @@ class TestSpacedDSADaemon(unittest.TestCase):
         db.rollup_previous_skips(self.conn, SAMPLE_CATALOG, dt.date.today().isoformat())
         self.assertIsNone(self.conn.execute("SELECT value FROM meta WHERE key = 'followup_queue'").fetchone())
 
+    def test_telegram_problem_request_uses_algorithm(self):
+        os.environ["TELEGRAM_BOT_TOKEN"] = "123:ABC"
+        try:
+            mock_get = MagicMock(status_code=200)
+            mock_get.json.return_value = {
+                "result": [{"update_id": 88, "message": {"chat": {"id": 99999}, "text": "give me a random problem to solve"}}]
+            }
+            with patch("spaced_dsa.leetcode.requests.get", return_value=mock_get), \
+                 patch("spaced_dsa.leetcode.requests.post", return_value=MagicMock(status_code=200)) as mock_post:
+                leetcode.poll_telegram_callbacks(self.conn, SAMPLE_CATALOG, dry_run=False)
+                sent = [c.kwargs["json"]["text"] for c in mock_post.call_args_list if c.args[0].endswith("/sendMessage")]
+                self.assertEqual(len(sent), 1)
+                self.assertIn("Recommended for you:", sent[0])
+                self.assertIn("3Sum", sent[0])
+        finally:
+            os.environ.pop("TELEGRAM_BOT_TOKEN", None)
+
 
 if __name__ == "__main__":
     unittest.main()
