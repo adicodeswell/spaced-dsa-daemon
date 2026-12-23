@@ -277,6 +277,11 @@ class TestSpacedDSADaemon(unittest.TestCase):
             self.assertTrue(any("SpacedDSA-Daily" in c and "05:00" in c for c in cmds))
             self.assertTrue(any("SpacedDSA-Sync" in c and "/MO 5" in c for c in cmds))
 
+        # Mandatory prompt rejects empty / invalid inputs before accepting valid input
+        with patch("builtins.input", side_effect=["", "bad_sid", "AC1234567890"]):
+            sid = inst.prompt_required("SID: ", validator=lambda v: v.startswith("AC") and len(v) >= 10)
+            self.assertEqual(sid, "AC1234567890")
+
 
 if __name__ == "__main__":
     unittest.main()

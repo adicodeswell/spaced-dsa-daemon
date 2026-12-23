@@ -121,43 +121,72 @@ def setup_windows_tasks():
     print("Created Windows Task Scheduler jobs (daily 05:00, remind 12:00/20:00, sync 5m).")
 
 
+def prompt_required(prompt_text: str, validator=None, error_msg: str = "This field is required.") -> str:
+    while True:
+        val = input(prompt_text).strip()
+        if not val:
+            print(f"   [Required] {error_msg}")
+            continue
+        if validator and not validator(val):
+            print(f"   [Invalid] {error_msg}")
+            continue
+        return val
+
+
 def main():
     print("=== SpacedDSA Daemon Interactive Installer ===\n")
     ensure_requests()
 
-    print("1) LeetCode Profile")
-    print("   Found in your profile URL: https://leetcode.com/u/<username>/")
-    while True:
-        username = input("   LeetCode username: ").strip()
-        if not username:
-            print("   Username cannot be empty.")
-            continue
-        if verify_leetcode_user(username):
-            break
-        print(f"   Could not find LeetCode user '{username}'. Please check spelling and try again.")
+    print("1) LeetCode Profile (Required)")
+    print("   How to find: Open https://leetcode.com/ and click your profile -> URL is leetcode.com/u/<username>/")
+    username = prompt_required(
+        "   LeetCode username: ",
+        validator=verify_leetcode_user,
+        error_msg="Enter a valid LeetCode username.",
+    )
 
-    print("\n2) LEETCODE_SESSION Cookie (Optional)")
-    print("   Why: Lets '--backfill' import ALL your past solved problems so you aren't re-assigned old ones.")
+    print("\n2) LEETCODE_SESSION Cookie (Optional — for full historical backfill)")
+    print("   Why: Imports ALL past solved problems so old solves aren't re-assigned.")
     print("   How: Log into leetcode.com -> F12 (DevTools) -> Application -> Cookies -> copy 'LEETCODE_SESSION'.")
-    print("   If skipped: The daemon still works, syncing your recent ~20 public solves and all future solves.")
+    print("   If skipped: Syncs your recent ~20 public solves and tracks all future solves.")
     session = input("   LEETCODE_SESSION (press Enter to skip): ").strip()
 
-    print("\n3) Groq API Key (Optional)")
-    print("   Why: Powers AI hints ('--stuck') and short tips for concepts you keep skipping.")
-    print("   How: Create a free API key at https://console.groq.com/keys")
-    print("   If skipped: Scheduling and WhatsApp alerts still work without AI tips.")
-    groq_key = input("   Groq API key (press Enter to skip): ").strip()
+    print("\n3) Groq API Key (Required — for AI hints & skipped-concept tips)")
+    print("   How to get it:")
+    print("     1. Go to https://console.groq.com/keys and sign in.")
+    print("     2. Click 'Create API Key', name it (e.g. spaced-dsa), and copy the 'gsk_...' key.")
+    groq_key = prompt_required(
+        "   Groq API key: ",
+        error_msg="Groq API key cannot be empty.",
+    )
 
-    print("\n4) Twilio WhatsApp Sandbox (Optional)")
-    print("   How: 1) Sign up at https://console.twilio.com -> click your account ('My first Twilio account').")
-    print("        2) Copy Account SID & Auth Token from the Account Info card.")
-    print("        3) Open Develop -> Messaging -> Try it out -> Send a WhatsApp message,")
-    print("           and send the 'join <code-words>' WhatsApp message from your phone to +14155238886.")
-    print("   If skipped: Previews print in your terminal instead of sending to WhatsApp.")
-    twilio_sid = input("   Twilio Account SID (press Enter to skip): ").strip()
-    twilio_token = input("   Twilio Auth Token (press Enter to skip): ").strip()
-    twilio_from = input("   Twilio WhatsApp From [whatsapp:+14155238886]: ").strip() or "whatsapp:+14155238886"
-    user_to = normalize_whatsapp_number(input("   Your WhatsApp number with country code (e.g. +919821709422): "))
+    print("\n4) Twilio WhatsApp Credentials (Required — for daily slates & reminders)")
+    print("   How to get Account SID & Auth Token:")
+    print("     1. Sign up / log in at https://console.twilio.com")
+    print("     2. If you see 'Select an account', click 'My first Twilio account'.")
+    print("     3. On the Home dashboard under 'Account Info', copy 'Account SID' (starts with AC).")
+    twilio_sid = prompt_required(
+        "   Twilio Account SID (AC...): ",
+        validator=lambda v: v.startswith("AC") and len(v) >= 10,
+        error_msg="Twilio Account SID must start with 'AC'.",
+    )
+
+    print("     4. Right below Account SID on 'Account Info', click 'Show' and copy 'Auth Token'.")
+    twilio_token = prompt_required(
+        "   Twilio Auth Token: ",
+        error_msg="Twilio Auth Token cannot be empty.",
+    )
+
+    print("\n   How to activate the WhatsApp Sandbox:")
+    print("     5. In Twilio Console, open Develop -> Messaging -> Try it out -> Send a WhatsApp message.")
+    print("     6. From WhatsApp on your phone, scan the QR code or send 'join <code-words>' to +14155238886.")
+    twilio_from = input("   Twilio WhatsApp Sandbox From [whatsapp:+14155238886]: ").strip() or "whatsapp:+14155238886"
+    user_to = normalize_whatsapp_number(
+        prompt_required(
+            "   Your WhatsApp number with country code (e.g. +919821709422): ",
+            error_msg="Enter your WhatsApp number including country code.",
+        )
+    )
 
     write_env_file(
         {
