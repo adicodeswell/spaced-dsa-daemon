@@ -186,11 +186,17 @@ def send_reminder(conn, catalog, dry_run: bool = False):
 
 
 def rate_problem(conn, catalog, slug: str, rating: int):
-    """Apply post-solve feedback: 1=Clean (2.0x), 2=Struggled (1.15x), 3=Looked at solution (0.55x)."""
-    if rating not in (1, 2, 3):
-        raise ValueError("Rating must be 1 (Clean), 2 (Struggled), or 3 (Looked at solution).")
-    mult = {1: 2.0, 2: 1.15, 3: 0.55}[rating]
-    floor = {1: 7.0, 2: 4.0, 3: 2.0}[rating]
+    """Apply 5-level post-solve mindset feedback to calibrate concept stability and revision priority."""
+    scale = {
+        1: ("Effortless / Instant", 2.2, 7.0),
+        2: ("Solid / Minor Debug", 1.6, 5.0),
+        3: ("Struggled / Independent", 1.1, 4.0),
+        4: ("Needed Hint", 0.75, 3.0),
+        5: ("Looked at Solution", 0.45, 2.0),
+    }
+    if rating not in scale:
+        raise ValueError("Rating must be 1..5 (1=Effortless, 2=Solid, 3=Struggled, 4=Needed Hint, 5=Looked at Solution).")
+    label, mult, floor = scale[rating]
     by_slug = {p["slug"]: p for p in catalog}
     today = dt.date.today().isoformat()
 
@@ -203,8 +209,7 @@ def rate_problem(conn, catalog, slug: str, rating: int):
                 new_stab = max(floor, min(180.0, row["stability"] * mult))
                 conn.execute("UPDATE concepts SET stability = ? WHERE name = ?", (new_stab, c))
     conn.commit()
-    labels = {1: "Clean", 2: "Struggled", 3: "Looked at solution"}
-    print(f"Rated '{slug}' as {rating} ({labels[rating]}); concept stability updated.")
+    print(f"Rated '{slug}' as {rating} ({label}); concept stability updated.")
 
 
 def print_stats(conn):

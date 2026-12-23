@@ -157,12 +157,12 @@ class TestSpacedDSADaemon(unittest.TestCase):
         self.conn.execute("INSERT INTO solved (slug, solved_at, last_rating) VALUES ('coin-change', ?, 1)", (now,))
         self.conn.commit()
 
-        # Rating 3 (Looked at solution) shrinks stability (10.0 -> 5.5)
-        scheduler.rate_problem(self.conn, SAMPLE_CATALOG, "coin-change", 3)
+        # Rating 5 (Looked at Solution) shrinks stability (10.0 -> 4.5)
+        scheduler.rate_problem(self.conn, SAMPLE_CATALOG, "coin-change", 5)
         dp = self.conn.execute("SELECT stability FROM concepts WHERE name = 'Dynamic Programming'").fetchone()
-        self.assertAlmostEqual(dp["stability"], 5.5, places=1)
+        self.assertAlmostEqual(dp["stability"], 4.5, places=1)
 
-        # Revision should pick 'coin-change' (rating=3) over 'climbing-stairs' (rating=1)
+        # Revision should pick 'coin-change' (rating=5) over 'climbing-stairs' (rating=1)
         for r in self.conn.execute("SELECT name FROM concepts WHERE name != 'Dynamic Programming'").fetchall():
             self.conn.execute("UPDATE concepts SET last_practiced = ?, stability = 30.0 WHERE name = ?", (now, r["name"]))
         self.conn.commit()
@@ -173,10 +173,11 @@ class TestSpacedDSADaemon(unittest.TestCase):
         self.assertIsNotNone(rev)
         self.assertEqual(rev["slug"], "coin-change")
 
-        # Rating 1 (Clean) doubles stability (5.5 -> 11.0)
+        # Rating 4 (Needed Hint) reduces stability (4.5 -> 3.375), Rating 1 (Effortless) boosts 2.2x (3.375 -> 7.425)
+        scheduler.rate_problem(self.conn, SAMPLE_CATALOG, "coin-change", 4)
         scheduler.rate_problem(self.conn, SAMPLE_CATALOG, "coin-change", 1)
         dp2 = self.conn.execute("SELECT stability FROM concepts WHERE name = 'Dynamic Programming'").fetchone()
-        self.assertAlmostEqual(dp2["stability"], 11.0, places=1)
+        self.assertAlmostEqual(dp2["stability"], 7.425, places=2)
 
     def test_conditional_reminder_only_when_unsolved(self):
         today = dt.date.today().isoformat()

@@ -14,7 +14,7 @@ def main():
     parser.add_argument("--daily", action="store_true", help="Generate and send today's 3-problem slate")
     parser.add_argument("--remind", action="store_true", help="Remind via WhatsApp if no daily problem is solved yet")
     parser.add_argument("--stuck", type=str, help="Log where you are stuck on today's slate")
-    parser.add_argument("--rate", nargs=2, metavar=("SLUG", "RATING"), help="Rate solved problem: 1=Clean, 2=Struggled, 3=Looked at solution")
+    parser.add_argument("--rate", nargs=2, metavar=("SLUG", "RATING"), help="Rate solved problem (1=Effortless .. 5=Looked at Solution)")
     parser.add_argument("--stats", action="store_true", help="Show top avoided/decaying concepts")
     parser.add_argument("--dry-run", action="store_true", help="Preview without sending WhatsApp or saving slate")
     args = parser.parse_args()

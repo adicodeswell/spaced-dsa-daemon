@@ -147,9 +147,9 @@ def sync_leetcode(conn, catalog, dry_run: bool = False):
     if newly_solved_today:
         lines = [
             f"Solved on LeetCode: {', '.join(p['title'] for p in newly_solved_today)}",
-            "How did it go? Rate to tune your revision schedule:",
-            "1 = Clean (no hints) | 2 = Struggled | 3 = Looked at solution",
+            "How did it feel? Reply 1-5 to calibrate pacing:",
+            "1=Effortless | 2=Minor Debug | 3=Struggled (Solo) | 4=Needed Hint | 5=Looked at Solution",
         ]
         for p in newly_solved_today:
-            lines.append(f"Run: python3 algo_daemon.py --rate {p['slug']} <1|2|3>")
+            lines.append(f"Run: python3 algo_daemon.py --rate {p['slug']} <1-5>")
         notifier.send_whatsapp("\n".join(lines), dry_run=dry_run)
