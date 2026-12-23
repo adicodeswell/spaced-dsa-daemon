@@ -125,21 +125,39 @@ def main():
     print("=== SpacedDSA Daemon Interactive Installer ===\n")
     ensure_requests()
 
+    print("1) LeetCode Profile")
+    print("   Found in your profile URL: https://leetcode.com/u/<username>/")
     while True:
-        username = input("LeetCode username: ").strip()
+        username = input("   LeetCode username: ").strip()
         if not username:
-            print("  Username cannot be empty.")
+            print("   Username cannot be empty.")
             continue
         if verify_leetcode_user(username):
             break
-        print(f"  Could not find LeetCode user '{username}'. Please check spelling and try again.")
+        print(f"   Could not find LeetCode user '{username}'. Please check spelling and try again.")
 
-    session = input("LEETCODE_SESSION cookie (optional, press Enter to skip): ").strip()
-    groq_key = input("Groq API key (optional, press Enter to skip): ").strip()
-    twilio_sid = input("Twilio Account SID (optional, press Enter to skip): ").strip()
-    twilio_token = input("Twilio Auth Token (optional, press Enter to skip): ").strip()
-    twilio_from = input("Twilio WhatsApp From [whatsapp:+14155238886]: ").strip() or "whatsapp:+14155238886"
-    user_to = normalize_whatsapp_number(input("Your WhatsApp number with country code (e.g. +919821709422): "))
+    print("\n2) LEETCODE_SESSION Cookie (Optional)")
+    print("   Why: Lets '--backfill' import ALL your past solved problems so you aren't re-assigned old ones.")
+    print("   How: Log into leetcode.com -> F12 (DevTools) -> Application -> Cookies -> copy 'LEETCODE_SESSION'.")
+    print("   If skipped: The daemon still works, syncing your recent ~20 public solves and all future solves.")
+    session = input("   LEETCODE_SESSION (press Enter to skip): ").strip()
+
+    print("\n3) Groq API Key (Optional)")
+    print("   Why: Powers AI hints ('--stuck') and short tips for concepts you keep skipping.")
+    print("   How: Create a free API key at https://console.groq.com/keys")
+    print("   If skipped: Scheduling and WhatsApp alerts still work without AI tips.")
+    groq_key = input("   Groq API key (press Enter to skip): ").strip()
+
+    print("\n4) Twilio WhatsApp Sandbox (Optional)")
+    print("   How: 1) Sign up at https://console.twilio.com -> click your account ('My first Twilio account').")
+    print("        2) Copy Account SID & Auth Token from the Account Info card.")
+    print("        3) Open Develop -> Messaging -> Try it out -> Send a WhatsApp message,")
+    print("           and send the 'join <code-words>' WhatsApp message from your phone to +14155238886.")
+    print("   If skipped: Previews print in your terminal instead of sending to WhatsApp.")
+    twilio_sid = input("   Twilio Account SID (press Enter to skip): ").strip()
+    twilio_token = input("   Twilio Auth Token (press Enter to skip): ").strip()
+    twilio_from = input("   Twilio WhatsApp From [whatsapp:+14155238886]: ").strip() or "whatsapp:+14155238886"
+    user_to = normalize_whatsapp_number(input("   Your WhatsApp number with country code (e.g. +919821709422): "))
 
     write_env_file(
         {
