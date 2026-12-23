@@ -741,6 +741,26 @@ class TestSpacedDSADaemon(unittest.TestCase):
                     if exp_diff:
                         self.assertEqual(pick["difficulty"], exp_diff, msg=f"Wrong difficulty picked for {q!r}: {pick}")
 
+    def test_stale_practiced_topics_outrank_fresh_and_unpracticed_in_unsolved_picks(self):
+        mini_catalog = [
+            {"slug": "fresh-arr", "title": "Fresh Array", "difficulty": "Medium", "ac_rate": 55.0, "order": 1, "concepts": ["Array"]},
+            {"slug": "unpracticed-tp", "title": "Unpracticed TP", "difficulty": "Medium", "ac_rate": 55.0, "order": 2, "concepts": ["Two Pointers"]},
+            {"slug": "stale-ll", "title": "Stale Linked List", "difficulty": "Medium", "ac_rate": 55.0, "order": 3, "concepts": ["Linked List"]},
+        ]
+        db.seed_concepts(self.conn, mini_catalog)
+        now = time.time()
+        # Unlock Tier 2 by marking concepts mastered, and set them recently practiced
+        for r in self.conn.execute("SELECT name FROM concepts").fetchall():
+            self.conn.execute("UPDATE concepts SET last_practiced = ?, stability = 10.0 WHERE name = ?", (now - 86400, r["name"]))
+        # Leave Two Pointers unpracticed (last_practiced = 0) and Linked List stale (75 days untouched)
+        self.conn.execute("UPDATE concepts SET last_practiced = 0, stability = 3.0 WHERE name = 'Two Pointers'")
+        self.conn.execute("UPDATE concepts SET last_practiced = ?, stability = 7.0 WHERE name = 'Linked List'", (now - 75 * 86400,))
+        self.conn.commit()
+
+        pick = scheduler.pick_next_problem_for_user(self.conn, mini_catalog, include_solved=False)
+        self.assertIsNotNone(pick)
+        self.assertEqual(pick["slug"], "stale-ll")
+
 
 if __name__ == "__main__":
     unittest.main()

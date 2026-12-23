@@ -10,7 +10,8 @@ from spaced_dsa import config, db, leetcode, llm, notifier
 def concept_need(row, now: float) -> tuple[float, float]:
     days_since = 30.0 if row["last_practiced"] <= 0 else max(0.0, (now - row["last_practiced"]) / 86400.0)
     retrievability = math.exp(-days_since / max(1.0, row["stability"]))
-    need = (1.0 - retrievability) + 0.65 * row["skips"]
+    staleness_bonus = min(0.5, days_since / 120.0) if (row["last_practiced"] > 0 and days_since >= 30.0) else 0.0
+    need = (1.0 - retrievability) + 0.65 * row["skips"] + staleness_bonus
     return need, retrievability
 
 

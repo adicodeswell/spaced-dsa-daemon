@@ -110,14 +110,17 @@ def fetch_all_solved_slugs() -> list[str]:
 
 def backfill_leetcode(conn, catalog):
     by_slug = {p["slug"]: p for p in catalog}
+    username = os.getenv("LEETCODE_USERNAME", "dev_adijha")
     slugs = fetch_all_solved_slugs()
     used_full = bool(slugs)
+    recent_ac = fetch_leetcode_recent_ac(username, limit=20)
     if not slugs:
-        username = os.getenv("LEETCODE_USERNAME", "dev_adijha")
-        slugs = [s["titleSlug"] for s in fetch_leetcode_recent_ac(username, limit=20)]
+        slugs = [s["titleSlug"] for s in recent_ac]
 
     now = time.time()
-    backfill_ts = now - 14 * 86400 if used_full else now
+    # Stamp older historical solves at 75 days ago so stale topics (2-3+ months untouched) surface for practice;
+    # then overlay exact timestamps from recent AC submissions so active topics stay fresh.
+    backfill_ts = now - 75 * 86400 if used_full else now
     added = 0
     for slug in slugs:
         if not conn.execute("SELECT 1 FROM solved WHERE slug = ?", (slug,)).fetchone():
@@ -132,6 +135,16 @@ def backfill_leetcode(conn, catalog):
                         "UPDATE concepts SET last_practiced = MAX(last_practiced, ?) WHERE name = ?",
                         (backfill_ts, c),
                     )
+    for sub in recent_ac:
+        slug = sub["titleSlug"]
+        ts = float(sub["timestamp"])
+        conn.execute("UPDATE solved SET solved_at = MAX(solved_at, ?) WHERE slug = ?", (ts, slug))
+        if slug in by_slug:
+            for c in by_slug[slug]["concepts"]:
+                conn.execute(
+                    "UPDATE concepts SET last_practiced = MAX(last_practiced, ?) WHERE name = ?",
+                    (ts, c),
+                )
     conn.commit()
     mode = "full LEETCODE_SESSION" if used_full else "public recent-20 (set LEETCODE_SESSION in .env for full history)"
     print(f"Backfilled {added} newly recorded solves ({len(slugs)} fetched via {mode}).")
