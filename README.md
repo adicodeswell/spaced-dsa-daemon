@@ -1,0 +1,165 @@
+# SpacedDSA Daemon
+
+A lightweight, single-script Python daemon that syncs your LeetCode submission history with a curated 713-problem DSA catalog (`problems.json`), schedules **3 daily problems** using an FSRS-inspired forgetting curve and topic-avoidance tracker, and delivers daily slates + solve confirmations via **WhatsApp (Twilio)** with on-demand **Groq LLM** coaching.
+
+## Architecture
+
+```
+LeetCode GraphQL API ──▶ Poller (--sync) ──▶ SQLite (state.db)
+                                                    │
+problems.json (713) ──────────────────────▶ FSRS + Avoidance Engine (--daily)
+                                                    │
+                                      ┌─────────────┴─────────────┐
+                                      ▼                           ▼
+                              Groq LLM API                 Twilio WhatsApp API
+                         (refresher / --stuck)          (daily slate & solve alerts)
+```
+
+### Repository Structure
+- `algo_daemon.py` — Core CLI & scheduling engine (`--daily`, `--sync`, `--stuck`, `--stats`).
+- `problems.json` — Curated catalog of 713 LeetCode problems (`115 Easy`, `458 Medium`, `140 Hard`) with curriculum order and topic tags.
+- `state.db` — Auto-created SQLite database storing `concepts`, `solved`, `daily_slate`, and `meta`.
+- `.env` / `.env.example` — Environment configuration for LeetCode, Groq, and Twilio WhatsApp.
+
+## Scheduling Algorithm
+
+1. **Concept-Level Forgetting Curve**:
+   Each concept tracks `stability` (default `7.0` days), `last_practiced`, and `skips`:
+   - **Retrievability**: $R = e^{-\text{days\_since} / \text{stability}}$ (never-practiced concepts default to `days_since = 30.0`).
+   - **On Solve (`--sync`)**: `stability` grows (`min(180.0, stability * 1.8)`), `last_practiced` updates, and `skips` resets to `0`.
+   - **On Struggle (`--stuck`)**: `stability` halves (`max(2.0, stability * 0.5)`).
+
+2. **Avoidance & Progressive Scoring**:
+   - Unsolved problems from previous days are rolled over as `skipped`, incrementing `skips` on their concepts.
+   - **Need**: $\text{need} = (1 - R) + 0.65 \times \text{skips}$.
+   - **Medium Priority**: Problem scoring weights **Medium (`3.0`)** > **Hard (`1.8`)** > **Easy (`1.2`)**.
+   - **Step-Down On-Ramp**: At `skips >= 3`, difficulty weights shift (`Easy: 2.5, Medium: 2.0, Hard: 0.5`) to provide an approachable entry point.
+
+3. **Daily 3-Problem Slate**:
+   - **Slot 1 (`follow-up`)**: Chains onto the concepts of your most recent solve (`last_solved_slug`), prioritizing Medium follow-ups.
+   - **Slot 2 (`focus` / `progressive`)**: Forces focus onto any concept with `skips >= 2`; otherwise picks the highest-need unsolved problem.
+   - **Slot 3 (`revise` / `progressive`)**: Surfaces a previously solved problem *only* when a practiced concept's retrievability drops below `0.70`; otherwise fills with a 3rd Medium-prioritized problem.
+
+## Setup & Installation
+
+### 1. Prerequisites (Linux, macOS, Windows)
+Install **Python 3.10+** and `requests`:
+```bash
+# Linux / macOS
+python3 -m pip install requests
+
+# Windows (PowerShell or Command Prompt)
+py -m pip install requests
+```
+
+### 2. Environment Configuration
+Copy `.env.example` to `.env` and fill in your credentials:
+```env
+LEETCODE_USERNAME=your_username
+GROQ_API_KEY=your_groq_key
+GROQ_MODEL=llama-3.3-70b-versatile
+
+TWILIO_ACCOUNT_SID=ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+TWILIO_AUTH_TOKEN=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+TWILIO_WHATSAPP_FROM=whatsapp:+14155238886
+USER_WHATSAPP_TO=whatsapp:+91XXXXXXXXXX
+```
+
+### 3. Background Scheduling
+
+#### Linux (`systemd --user`)
+Unit files in `~/.config/systemd/user/`:
+- `spaced-dsa-daily.timer` — Runs `--daily` at `05:00` every day (`Persistent=true`).
+- `spaced-dsa-remind.timer` — Runs `--remind` at `12:00` and `20:00` if nothing from today's slate is solved yet.
+- `spaced-dsa-sync.timer` — Runs `--sync` every 5 minutes.
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now spaced-dsa-daily.timer spaced-dsa-sync.timer
+systemctl --user list-timers 'spaced-dsa*'
+```
+
+#### macOS (`launchd`)
+Create two plist files in `~/Library/LaunchAgents/`:
+
+1. `~/Library/LaunchAgents/com.spaceddsa.daily.plist` (runs daily at 08:00):
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.spaceddsa.daily</string>
+  <key>ProgramArguments</key>
+  <array><string>/usr/bin/python3</string><string>/path/to/spaced-dsa-daemon/algo_daemon.py</string><string>--daily</string></array>
+  <key>StartCalendarInterval</key><dict><key>Hour</key><integer>8</integer><key>Minute</key><integer>0</integer></dict>
+</dict></plist>
+```
+
+2. `~/Library/LaunchAgents/com.spaceddsa.sync.plist` (runs every 5 minutes):
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.spaceddsa.sync</string>
+  <key>ProgramArguments</key>
+  <array><string>/usr/bin/python3</string><string>/path/to/spaced-dsa-daemon/algo_daemon.py</string><string>--sync</string></array>
+  <key>StartInterval</key><integer>300</integer>
+  <key>RunAtLoad</key><true/>
+</dict></plist>
+```
+
+Load both agents:
+```bash
+launchctl load ~/Library/LaunchAgents/com.spaceddsa.daily.plist
+launchctl load ~/Library/LaunchAgents/com.spaceddsa.sync.plist
+```
+
+#### Windows (Task Scheduler)
+Run these commands in **PowerShell** (replace `C:\path\to\spaced-dsa-daemon` with your folder path):
+```powershell
+schtasks /Create /TN "SpacedDSA-Daily" /TR "pythonw C:\path\to\spaced-dsa-daemon\algo_daemon.py --daily" /SC DAILY /ST 08:00 /F
+schtasks /Create /TN "SpacedDSA-Sync" /TR "pythonw C:\path\to\spaced-dsa-daemon\algo_daemon.py --sync" /SC MINUTE /MO 5 /F
+```
+*(Using `pythonw` runs the script silently in the background without popping up a console window.)*
+
+## Usage
+
+```bash
+# Preview today's 3-problem slate without saving or sending WhatsApp
+python3 algo_daemon.py --daily --dry-run
+
+# Generate today's slate and send via WhatsApp
+python3 algo_daemon.py --daily
+
+# Send a reminder if nothing from today's slate is solved yet
+python3 algo_daemon.py --remind
+
+# Sync recent LeetCode Accepted submissions and update mastery
+python3 algo_daemon.py --sync
+
+# Log a struggle on today's slate and get a Groq hint + prerequisite
+python3 algo_daemon.py --stuck "struggling with state transitions in 2D DP"
+
+# View top 10 highest-need / most-avoided concepts
+python3 algo_daemon.py --stats
+```
+
+## Common Setup Challenges & Troubleshooting
+
+1. **Twilio "Try it out" Missing in Sidebar**
+   - Twilio may open at the **Organization** level (`Select an account`) or under the **Monitor** tab, which hides sandbox menus. Click into your account (e.g., *My first Twilio account*) and switch to **Develop → Messaging → Try it out → Send a WhatsApp message**.
+
+2. **WhatsApp Messages Queued (`HTTP 201`) but Not Arriving**
+   - You must send `join <your-sandbox-code>` (or scan the QR code) from your phone's WhatsApp to `+1 415 523 8886` before Twilio can deliver messages.
+   - Verify `USER_WHATSAPP_TO` includes both `whatsapp:` and your country code (e.g., `whatsapp:+91XXXXXXXXXX`).
+   - Twilio Sandbox sessions expire after **72 hours** of inactivity—resend the `join` code if alerts stop after 3 days.
+
+3. **Older LeetCode Solves Still Appearing**
+   - LeetCode's public `recentAcSubmissionList` endpoint only returns your most recent ~20 accepted submissions. Older solves from before you installed the daemon won't be in `state.db` unless backfilled.
+
+4. **Background Scheduler Not Firing (`systemd`, `launchd`, `schtasks`)**
+   - **Linux**: Not all distros ship `cron` by default; `systemd --user` timers with `Persistent=true` will catch up on missed morning runs after your laptop wakes from sleep.
+   - **macOS / Windows**: Always use absolute paths to both your Python binary (`python3` / `pythonw`) and `algo_daemon.py`, and make sure `requests` is installed in that exact Python environment.
+
+5. **Groq API Errors or Rate Limits**
+   - Double-check `.env` has no extra spaces or quotes around `GROQ_API_KEY`. If Groq is unreachable, the daemon gracefully skips the AI tip and still delivers your 3-problem slate.
+
