@@ -37,7 +37,7 @@ def _send_telegram(body: str) -> bool:
     try:
         resp = requests.post(
             f"https://api.telegram.org/bot{bot_token}/sendMessage",
-            json={"chat_id": chat_id, "text": body},
+            json={"chat_id": chat_id, "text": body, "parse_mode": "Markdown", "disable_web_page_preview": True},
             timeout=15,
         )
         if resp.status_code < 300:

@@ -255,12 +255,16 @@ def generate_daily_slate(conn, catalog, dry_run: bool = False):
         conn.commit()
 
     missed = [c for c, s in top_skipped[:3] if s > 0]
-    lines = [f"*SpacedDSA Daily Slate ({today})*", "Pick at least 1 of 3 daily problems + 1 Special Challenge:"]
+    st_r = conn.execute("SELECT value FROM meta WHERE key = 'streak'").fetchone()
+    xp_r = conn.execute("SELECT value FROM meta WHERE key = 'xp'").fetchone()
+    streak_txt = f"  |  {st_r['value']}d streak · {xp_r['value'] if xp_r else 0} XP" if st_r else ""
+    lines = [f"*SpacedDSA · {today}*{streak_txt}"]
+    short_diff = {"Easy": "Easy", "Medium": "Med", "Hard": "Hard"}
     for i, (slot_type, p) in enumerate(chosen, 1):
-        tags = ", ".join(p["concepts"][:3])
-        label = "special — stretch challenge" if slot_type == "special" else slot_type
+        d = short_diff.get(p["difficulty"], p["difficulty"])
         url = p.get("leetcode_url") or f"https://leetcode.com/problems/{p['slug']}/"
-        lines.append(f"\n{i}. *{p['title']}* [{p['difficulty']}] ({label})\n   Topics: {tags}\n   {url}")
+        badge = " ★" if slot_type == "special" else (" _(revise)_" if slot_type.startswith("revise:") else (" _(focus)_" if slot_type.startswith("focus:") else ""))
+        lines.append(f"{i}. [{p['title']}]({url}) · `{d}`{badge}")
 
     if missed:
         ctx = llm.build_llm_context(conn, catalog)
@@ -270,9 +274,7 @@ def generate_daily_slate(conn, catalog, dry_run: bool = False):
             conn=conn,
             ttl_hours=168.0,
         )
-        lines.append(f"\n*Skipped Concepts Alert:* {', '.join(missed)}")
-        if refresher:
-            lines.append(f"Tip: {refresher}")
+        lines.append(f"\n_Focus:_ {', '.join(missed)}" + (f" — {refresher}" if refresher else ""))
 
     notifier.send_whatsapp("\n".join(lines), dry_run=dry_run)
 
@@ -493,8 +495,40 @@ def pick_next_problem_for_user(conn, catalog):
     return pick
 
 
+def award_streak_and_xp(conn, prob: dict, today: str | None = None) -> tuple[int, int]:
+    """Update daily streak and award XP for a solved problem. Returns (streak, total_xp)."""
+    day = today or dt.date.today().isoformat()
+    xp_gain = {"Easy": 10, "Medium": 25, "Hard": 50}.get(prob.get("difficulty", "Medium"), 20)
+
+    def _get_int(key: str, default: int = 0) -> int:
+        r = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return int(r["value"]) if r and r["value"] else default
+
+    total_xp = _get_int("xp", 0) + xp_gain
+    streak = _get_int("streak", 0)
+    best = _get_int("best_streak", 0)
+    last_row = conn.execute("SELECT value FROM meta WHERE key = 'last_streak_date'").fetchone()
+    last_day = last_row["value"] if last_row else ""
+
+    if last_day != day:
+        yesterday = (dt.date.fromisoformat(day) - dt.timedelta(days=1)).isoformat()
+        streak = (streak + 1) if last_day == yesterday else 1
+        best = max(best, streak)
+        conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('last_streak_date', ?)", (day,))
+        conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('streak', ?)", (str(streak),))
+        conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('best_streak', ?)", (str(best),))
+
+    conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('xp', ?)", (str(total_xp),))
+    conn.commit()
+    return streak, total_xp
+
+
 def print_stats(conn):
     now = time.time()
+    xp_r = conn.execute("SELECT value FROM meta WHERE key = 'xp'").fetchone()
+    st_r = conn.execute("SELECT value FROM meta WHERE key = 'streak'").fetchone()
+    best_r = conn.execute("SELECT value FROM meta WHERE key = 'best_streak'").fetchone()
+    print(f"Streak: {st_r['value'] if st_r else 0}d (Best: {best_r['value'] if best_r else 0}d) | XP: {xp_r['value'] if xp_r else 0}")
     rows = conn.execute("SELECT * FROM concepts").fetchall()
     scored = []
     for r in rows:

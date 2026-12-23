@@ -453,7 +453,7 @@ class TestSpacedDSADaemon(unittest.TestCase):
         spec = self.conn.execute("SELECT slug FROM daily_slate WHERE date = ? AND slot_type = 'special'", (today,)).fetchone()
         self.assertIsNotNone(spec)
         self.assertEqual(spec["slug"], "trapping-rain-water")
-        self.assertIn("special — stretch challenge", mock_wa.call_args.args[0])
+        self.assertIn("★", mock_wa.call_args.args[0])
 
     def test_replenish_adds_two_bonus_and_new_special_on_completion(self):
         ext_catalog = SAMPLE_CATALOG + [
@@ -686,6 +686,14 @@ class TestSpacedDSADaemon(unittest.TestCase):
         rev = self.conn.execute("SELECT slug, slot_type FROM daily_slate WHERE date = ? AND slot_type = 'revise:struggled'", (today,)).fetchone()
         self.assertIsNotNone(rev)
         self.assertEqual(rev["slug"], "coin-change")
+
+    def test_streak_and_xp_reward_system(self):
+        s1, xp1 = scheduler.award_streak_and_xp(self.conn, {"difficulty": "Medium"}, today="2026-12-22")
+        self.assertEqual((s1, xp1), (1, 25))
+        s1b, xp1b = scheduler.award_streak_and_xp(self.conn, {"difficulty": "Easy"}, today="2026-12-22")
+        self.assertEqual((s1b, xp1b), (1, 35))
+        s2, xp2 = scheduler.award_streak_and_xp(self.conn, {"difficulty": "Hard"}, today="2026-12-23")
+        self.assertEqual((s2, xp2), (2, 85))
 
 
 if __name__ == "__main__":

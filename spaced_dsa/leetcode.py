@@ -192,8 +192,11 @@ def sync_leetcode(conn, catalog, dry_run: bool = False):
     print(f"Synced {len(recent)} recent AC submissions for {username}.")
     if newly_solved:
         _queue_groq_followups(conn, catalog, newly_solved[-1]["slug"])
+        streak, total_xp = 0, 0
+        for p in newly_solved:
+            streak, total_xp = scheduler.award_streak_and_xp(conn, p, today=today)
         titles = ", ".join(p["title"] for p in newly_solved)
-        notifier.send_whatsapp(f"Solved: {titles}", dry_run=dry_run)
+        notifier.send_whatsapp(f"Solved: {titles}\nStreak: {streak}d | XP: {total_xp}", dry_run=dry_run)
 
         base_url = os.getenv("FEEDBACK_BASE_URL", "").strip().rstrip("/")
         labels = ["Effortless", "Minor Debug", "Struggled Solo", "Needed Hint", "Looked at Solution"]
