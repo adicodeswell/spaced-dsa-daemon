@@ -6,7 +6,7 @@ import time
 import requests
 
 from spaced_dsa import catalog as cat_mod
-from spaced_dsa import notifier, scheduler
+from spaced_dsa import llm, notifier, scheduler
 
 
 def fetch_leetcode_recent_ac(username: str, limit: int = 20):
@@ -190,6 +190,7 @@ def sync_leetcode(conn, catalog, dry_run: bool = False):
     conn.commit()
     print(f"Synced {len(recent)} recent AC submissions for {username}.")
     if newly_solved:
+        _queue_groq_followups(conn, catalog, newly_solved[-1]["slug"])
         titles = ", ".join(p["title"] for p in newly_solved)
         notifier.send_whatsapp(f"Solved: {titles}", dry_run=dry_run)
 
@@ -214,6 +215,39 @@ def sync_leetcode(conn, catalog, dry_run: bool = False):
         scheduler.check_and_replenish_slate(conn, catalog, dry_run=dry_run)
     poll_telegram_callbacks(conn, catalog, dry_run=dry_run)
     poll_twilio_replies(conn, catalog, dry_run=dry_run)
+
+
+def _queue_groq_followups(conn, catalog, solved_slug: str):
+    """Ask Groq to pick 2 progressive follow-up slugs for a newly solved problem."""
+    by_slug = {p["slug"]: p for p in catalog}
+    prob = by_slug.get(solved_slug)
+    if not prob:
+        return
+    solved_set = {r["slug"] for r in conn.execute("SELECT slug FROM solved").fetchall()}
+    tags = set(prob.get("concepts", []))
+    unlocked = scheduler.compute_unlocked_tier(conn)
+    candidates = [
+        p for p in catalog
+        if p["slug"] not in solved_set
+        and scheduler.is_problem_allowed(p, unlocked)
+        and tags.intersection(p.get("concepts", []))
+    ][:12]
+    if not candidates:
+        return
+    cand_list = ", ".join(f"{p['slug']} ({p['difficulty']})" for p in candidates)
+    resp = llm.call_groq(
+        f"User just solved '{prob['title']}' ({prob['difficulty']}, topics: {', '.join(tags)}). "
+        f"Pick up to 2 progressive follow-up slugs in order from: {cand_list}. "
+        "Reply ONLY with comma-separated slugs, nothing else.",
+        conn=conn,
+        ttl_hours=168.0,
+    )
+    cand_slugs = {p["slug"] for p in candidates}
+    picked = [s.strip().strip("`*") for s in resp.split(",") if s.strip().strip("`*") in cand_slugs][:2]
+    if not picked:
+        picked = [p["slug"] for p in candidates[:2]]
+    conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('followup_queue', ?)", (",".join(picked),))
+    conn.commit()
 
 
 def poll_telegram_callbacks(conn, catalog, dry_run: bool = False):

@@ -83,8 +83,8 @@ class TestSpacedDSADaemon(unittest.TestCase):
         )
 
     def test_rollup_skips_and_forced_focus_in_daily_slate(self):
-        for i in range(60):
-            self.conn.execute("INSERT INTO solved (slug, solved_at) VALUES (?, ?)", (f"pre-{i}", time.time()))
+        for r in self.conn.execute("SELECT name FROM concepts").fetchall():
+            self.conn.execute("UPDATE concepts SET last_practiced = ?, stability = 10.0 WHERE name = ?", (time.time(), r["name"]))
         yesterday = (dt.date.today() - dt.timedelta(days=1)).isoformat()
         self.conn.execute("INSERT INTO daily_slate (date, slug, slot_type, status) VALUES (?, 'number-of-islands', 'progressive', 'pending')", (yesterday,))
         self.conn.execute("UPDATE concepts SET skips = 1 WHERE name = 'Graph'")
@@ -436,12 +436,13 @@ class TestSpacedDSADaemon(unittest.TestCase):
             os.environ.pop("TELEGRAM_CHAT_ID", None)
 
     def test_special_problem_is_fourth_slot_and_prefers_hard(self):
-        for i in range(60):
-            self.conn.execute("INSERT INTO solved (slug, solved_at) VALUES (?, ?)", (f"pre-{i}", time.time()))
-        self.conn.commit()
         ext_catalog = SAMPLE_CATALOG + [
             {"order": 8, "slug": "trapping-rain-water", "title": "Trapping Rain Water", "difficulty": "Hard", "concepts": ["Array", "Two Pointers", "Stack", "Dynamic Programming"], "leetcode_url": "https://leetcode.com/problems/trapping-rain-water/"},
         ]
+        db.seed_concepts(self.conn, ext_catalog)
+        for r in self.conn.execute("SELECT name FROM concepts").fetchall():
+            self.conn.execute("UPDATE concepts SET last_practiced = ?, stability = 10.0 WHERE name = ?", (time.time(), r["name"]))
+        self.conn.commit()
         with patch("spaced_dsa.notifier.send_whatsapp") as mock_wa:
             scheduler.generate_daily_slate(self.conn, ext_catalog, dry_run=False)
         today = dt.date.today().isoformat()
@@ -458,8 +459,8 @@ class TestSpacedDSADaemon(unittest.TestCase):
             {"order": 11, "slug": "longest-increasing-subsequence", "title": "Longest Increasing Subsequence", "difficulty": "Medium", "concepts": ["Dynamic Programming", "Binary Search"], "leetcode_url": "https://leetcode.com/problems/longest-increasing-subsequence/"},
         ]
         today = dt.date.today().isoformat()
-        for i in range(60):
-            self.conn.execute("INSERT INTO solved (slug, solved_at) VALUES (?, ?)", (f"pre-{i}", time.time()))
+        for r in self.conn.execute("SELECT name FROM concepts").fetchall():
+            self.conn.execute("UPDATE concepts SET last_practiced = ?, stability = 10.0 WHERE name = ?", (time.time(), r["name"]))
         for slug, stype in [("3sum", "progressive"), ("number-of-islands", "progressive"), ("coin-change", "progressive"), ("trapping-rain-water", "special")]:
             self.conn.execute("INSERT INTO daily_slate (date, slug, slot_type, status) VALUES (?, ?, ?, 'solved')", (today, slug, stype))
             self.conn.execute("INSERT INTO solved (slug, solved_at) VALUES (?, ?)", (slug, time.time()))
@@ -537,21 +538,47 @@ class TestSpacedDSADaemon(unittest.TestCase):
         hard_prob = {"order": 8, "slug": "trapping-rain-water", "difficulty": "Hard", "ac_rate": 62.0, "concepts": ["Stack", "Two Pointers"]}
         easy_prob = {"order": 1, "slug": "two-sum", "difficulty": "Easy", "ac_rate": 54.0, "concepts": ["Array"]}
 
-        # Beginner (0 solved) -> Tier 1 unlocked; Hard and Tier 3 DP blocked, Easy allowed
-        self.assertEqual(scheduler.compute_unlocked_tier(self.conn), 1)
-        self.assertFalse(scheduler.is_problem_allowed(dp_prob, 1, 0))
-        self.assertFalse(scheduler.is_problem_allowed(hard_prob, 1, 0))
-        self.assertTrue(scheduler.is_problem_allowed(easy_prob, 1, 0))
-
-        # Advanced (130 solved) -> Tier 4 unlocked, AND Tier 0 Easy topics stay allowed
+        # Even with 130 solves in Tier 0 only, Tier 3 DP and Hard remain locked without Tier 1/2 mastery
+        self.conn.execute("INSERT OR IGNORE INTO concepts (name) VALUES ('Sliding Window')")
         for i in range(130):
             self.conn.execute("INSERT INTO solved (slug, solved_at) VALUES (?, ?)", (f"p-{i}", time.time()))
         self.conn.commit()
+        self.assertEqual(scheduler.compute_unlocked_tier(self.conn), 1)
+        self.assertFalse(scheduler.is_problem_allowed(dp_prob, 1))
+        self.assertFalse(scheduler.is_problem_allowed(hard_prob, 1))
+        self.assertTrue(scheduler.is_problem_allowed(easy_prob, 1))
+
+        # Once Tier 1, 2, 3 concepts reach mastery (stability >= 7.0), Tier 4 unlocks AND Easy stays allowed
+        for name in ("Sliding Window", "Tree", "Graph", "Dynamic Programming"):
+            self.conn.execute("INSERT OR IGNORE INTO concepts (name) VALUES (?)", (name,))
+        for r in self.conn.execute("SELECT name FROM concepts").fetchall():
+            self.conn.execute("UPDATE concepts SET last_practiced = ?, stability = 10.0 WHERE name = ?", (time.time(), r["name"]))
+        self.conn.commit()
         unlocked = scheduler.compute_unlocked_tier(self.conn)
         self.assertEqual(unlocked, 4)
-        self.assertTrue(scheduler.is_problem_allowed(dp_prob, unlocked, 130))
-        self.assertTrue(scheduler.is_problem_allowed(hard_prob, unlocked, 130))
-        self.assertTrue(scheduler.is_problem_allowed(easy_prob, unlocked, 130))
+        self.assertTrue(scheduler.is_problem_allowed(dp_prob, unlocked))
+        self.assertTrue(scheduler.is_problem_allowed(hard_prob, unlocked))
+        self.assertTrue(scheduler.is_problem_allowed(easy_prob, unlocked))
+
+    def test_groq_followup_chain_serves_consecutive_days_when_precursor_solved(self):
+        ext_cat = SAMPLE_CATALOG + [
+            {"order": 9, "slug": "4sum", "title": "4Sum", "difficulty": "Medium", "concepts": ["Array", "Two Pointers"]},
+        ]
+        for r in self.conn.execute("SELECT name FROM concepts").fetchall():
+            self.conn.execute("UPDATE concepts SET last_practiced = ?, stability = 10.0 WHERE name = ?", (time.time(), r["name"]))
+        self.conn.execute("INSERT INTO solved (slug, solved_at) VALUES ('two-sum', ?)", (time.time(),))
+        self.conn.commit()
+
+        with patch("spaced_dsa.llm.call_groq", return_value="3sum, 4sum"):
+            leetcode._queue_groq_followups(self.conn, ext_cat, "two-sum")
+
+        with patch("spaced_dsa.notifier.send_whatsapp"):
+            scheduler.generate_daily_slate(self.conn, ext_cat, dry_run=False)
+        today = dt.date.today().isoformat()
+        f1 = self.conn.execute("SELECT slug FROM daily_slate WHERE date = ? AND slot_type = 'follow-up'", (today,)).fetchone()
+        self.assertEqual(f1["slug"], "3sum")
+        rem = self.conn.execute("SELECT value FROM meta WHERE key = 'followup_queue'").fetchone()["value"]
+        self.assertEqual(rem, "4sum")
 
     def test_bonus_two_problems_are_equal_or_harder_than_first_three(self):
         ext_catalog = [
@@ -563,6 +590,8 @@ class TestSpacedDSADaemon(unittest.TestCase):
             {"order": 6, "slug": "hard-boss", "title": "Hard Boss", "difficulty": "Hard", "ac_rate": 38.0, "concepts": ["Array"]},
         ]
         today = dt.date.today().isoformat()
+        for r in self.conn.execute("SELECT name FROM concepts").fetchall():
+            self.conn.execute("UPDATE concepts SET last_practiced = ?, stability = 10.0 WHERE name = ?", (time.time(), r["name"]))
         for s in ("p1", "p2", "p3"):
             self.conn.execute("INSERT INTO daily_slate (date, slug, slot_type, status) VALUES (?, ?, 'progressive', 'solved')", (today, s))
             self.conn.execute("INSERT INTO solved (slug, solved_at) VALUES (?, ?)", (s, time.time()))

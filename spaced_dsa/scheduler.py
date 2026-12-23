@@ -15,26 +15,25 @@ def concept_need(row, now: float) -> tuple[float, float]:
 
 
 def compute_unlocked_tier(conn) -> int:
-    """Unlock higher topic tiers progressively using generous 40-45% tier mastery or solve count."""
-    total_solved = conn.execute("SELECT COUNT(*) FROM solved").fetchone()[0]
+    """Unlock higher topic tiers strictly via concept mastery & stability (no raw solve-count shortcuts)."""
     rows = conn.execute("SELECT name, last_practiced, stability FROM concepts").fetchall()
     tier_total = {0: 0, 1: 0, 2: 0, 3: 0, 4: 0}
-    tier_practiced = {0: 0, 1: 0, 2: 0, 3: 0, 4: 0}
+    tier_mastered = {0: 0, 1: 0, 2: 0, 3: 0, 4: 0}
     for r in rows:
         t = config.CONCEPT_TIERS.get(r["name"], 1)
         tier_total[t] += 1
-        if r["last_practiced"] > 0 or r["stability"] > 7.0:
-            tier_practiced[t] += 1
+        if r["last_practiced"] > 0 and r["stability"] >= 7.0:
+            tier_mastered[t] += 1
 
     def mastery(t: int) -> float:
-        return tier_practiced[t] / max(1, tier_total[t])
+        return 1.0 if tier_total[t] == 0 else tier_mastered[t] / tier_total[t]
 
     unlocked = 1
-    if mastery(1) >= 0.40 or total_solved >= 25:
+    if mastery(1) >= 0.40:
         unlocked = 2
-    if unlocked >= 2 and (mastery(2) >= 0.40 or total_solved >= 60):
+    if unlocked >= 2 and mastery(2) >= 0.40:
         unlocked = 3
-    if unlocked >= 3 and (mastery(3) >= 0.45 or total_solved >= 120):
+    if unlocked >= 3 and mastery(3) >= 0.45:
         unlocked = 4
     return unlocked
 
@@ -44,12 +43,10 @@ def problem_tier(prob: dict) -> int:
     return max((config.CONCEPT_TIERS.get(c, 1) for c in tags), default=1)
 
 
-def is_problem_allowed(prob: dict, unlocked_tier: int, total_solved: int) -> bool:
+def is_problem_allowed(prob: dict, unlocked_tier: int) -> bool:
     if problem_tier(prob) > unlocked_tier:
         return False
-    if total_solved < 20 and prob["difficulty"] == "Hard":
-        return False
-    if total_solved < 10 and prob["difficulty"] == "Medium" and prob.get("ac_rate", 50.0) < 42.0:
+    if unlocked_tier < 2 and prob["difficulty"] == "Hard":
         return False
     return True
 
@@ -140,31 +137,43 @@ def generate_daily_slate(conn, catalog, dry_run: bool = False):
 
     unsolved_all = [p for p in catalog if p["slug"] not in solved_slugs]
     unlocked_tier = compute_unlocked_tier(conn)
-    total_solved = len(solved_slugs)
-    unsolved = [p for p in unsolved_all if is_problem_allowed(p, unlocked_tier, total_solved)] or unsolved_all
+    unsolved = [p for p in unsolved_all if is_problem_allowed(p, unlocked_tier)] or unsolved_all
     chosen = []
     chosen_slugs = set()
 
-    # Slot 1: Progressive follow-up from the last solved problem (prioritizing Medium)
-    last_row = conn.execute("SELECT value FROM meta WHERE key = 'last_solved_slug'").fetchone()
-    if last_row and last_row["value"] in by_slug:
-        last_prob = by_slug[last_row["value"]]
-        last_tags = set(last_prob["concepts"])
-        followups = [
-            p for p in unsolved
-            if last_tags.intersection(p["concepts"]) and p["order"] > last_prob["order"] - 50
-        ]
-        if followups:
-            followups.sort(
-                key=lambda p: (
-                    len(last_tags.intersection(p["concepts"])) * config.DIFF_WEIGHT.get(p["difficulty"], 1.0),
-                    -abs(p["order"] - last_prob["order"]),
-                ),
-                reverse=True,
-            )
-            p1 = followups[0]
-            chosen.append(("follow-up", p1))
-            chosen_slugs.add(p1["slug"])
+    # Slot 1: Progressive follow-up chain (from Groq queue if precursor was solved, else concept match)
+    q_row = conn.execute("SELECT value FROM meta WHERE key = 'followup_queue'").fetchone()
+    queue = [s for s in (q_row["value"].split(",") if q_row and q_row["value"] else []) if s and s in by_slug and s not in solved_slugs]
+    unsolved_set = {p["slug"] for p in unsolved}
+    while queue:
+        nxt_slug = queue.pop(0)
+        if nxt_slug in unsolved_set:
+            chosen.append(("follow-up", by_slug[nxt_slug]))
+            chosen_slugs.add(nxt_slug)
+            break
+    if not dry_run:
+        conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('followup_queue', ?)", (",".join(queue),))
+
+    if not chosen:
+        last_row = conn.execute("SELECT value FROM meta WHERE key = 'last_solved_slug'").fetchone()
+        if last_row and last_row["value"] in by_slug:
+            last_prob = by_slug[last_row["value"]]
+            last_tags = set(last_prob["concepts"])
+            followups = [
+                p for p in unsolved
+                if last_tags.intersection(p["concepts"]) and p["order"] > last_prob["order"] - 50
+            ]
+            if followups:
+                followups.sort(
+                    key=lambda p: (
+                        len(last_tags.intersection(p["concepts"])) * config.DIFF_WEIGHT.get(p["difficulty"], 1.0),
+                        -abs(p["order"] - last_prob["order"]),
+                    ),
+                    reverse=True,
+                )
+                p1 = followups[0]
+                chosen.append(("follow-up", p1))
+                chosen_slugs.add(p1["slug"])
 
     # Slot 2: Highest-need / most-skipped concepts
     top_skipped = sorted(skip_map.items(), key=lambda x: x[1], reverse=True)
@@ -237,7 +246,8 @@ def generate_daily_slate(conn, catalog, dry_run: bool = False):
     for i, (slot_type, p) in enumerate(chosen, 1):
         tags = ", ".join(p["concepts"][:3])
         label = "special — stretch challenge" if slot_type == "special" else slot_type
-        lines.append(f"\n{i}. *{p['title']}* [{p['difficulty']}] ({label})\n   Topics: {tags}\n   {p['leetcode_url']}")
+        url = p.get("leetcode_url") or f"https://leetcode.com/problems/{p['slug']}/"
+        lines.append(f"\n{i}. *{p['title']}* [{p['difficulty']}] ({label})\n   Topics: {tags}\n   {url}")
 
     if missed:
         ctx = llm.build_llm_context(conn, catalog)
@@ -288,7 +298,7 @@ def check_and_replenish_slate(conn, catalog, dry_run: bool = False):
         unlocked_tier = compute_unlocked_tier(conn)
         eligible = [
             p for p in unsolved
-            if is_problem_allowed(p, unlocked_tier, len(solved_slugs))
+            if is_problem_allowed(p, unlocked_tier)
             and config.DIFF_RANK.get(p["difficulty"], 2) >= max_init_rank
             and p.get("ac_rate", 50.0) <= avg_init_ac + 5.0
         ] or unsolved
@@ -378,7 +388,7 @@ def check_and_replenish_slate(conn, catalog, dry_run: bool = False):
         unlocked_tier = compute_unlocked_tier(conn)
         eligible = [
             p for p in unsolved
-            if is_problem_allowed(p, unlocked_tier, len(solved_slugs))
+            if is_problem_allowed(p, unlocked_tier)
             and config.DIFF_RANK.get(p["difficulty"], 2) >= max_init_rank
             and p.get("ac_rate", 50.0) <= avg_init_ac + 5.0
         ] or unsolved
