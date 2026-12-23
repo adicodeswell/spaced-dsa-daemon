@@ -466,17 +466,35 @@ def rate_problem(conn, catalog, slug: str, rating: int):
     print(f"Rated '{slug}' as {rating} ({label}); concept stability updated.")
 
 
-def pick_next_problem_for_user(conn, catalog):
-    """Pick 1 unsolved problem using the full FSRS + avoidance + tier-gating + ac_rate algorithm."""
+def pick_next_problem_for_user(
+    conn,
+    catalog,
+    topics: list[str] | None = None,
+    difficulty: str | None = None,
+    include_solved: bool = False,
+):
+    """Pick 1 problem deterministically matching optional topics/difficulty/solved constraints."""
     now = time.time()
     today = dt.date.today().isoformat()
     solved_slugs = {r["slug"] for r in conn.execute("SELECT slug FROM solved").fetchall()}
     slate_slugs = {r["slug"] for r in conn.execute("SELECT slug FROM daily_slate WHERE date = ?", (today,)).fetchall()}
-    unsolved_all = [p for p in catalog if p["slug"] not in solved_slugs and p["slug"] not in slate_slugs]
-    if not unsolved_all:
+
+    if include_solved:
+        base_pool = [p for p in catalog if p["slug"] in solved_slugs and p["slug"] not in slate_slugs]
+    else:
+        base_pool = [p for p in catalog if p["slug"] not in solved_slugs and p["slug"] not in slate_slugs]
+
+    if topics:
+        topic_set = set(topics)
+        base_pool = [p for p in base_pool if topic_set.intersection(p.get("concepts", []))]
+    if difficulty:
+        base_pool = [p for p in base_pool if p["difficulty"] == difficulty]
+
+    if not base_pool:
         return None
+
     unlocked_tier = compute_unlocked_tier(conn)
-    pool = [p for p in unsolved_all if is_problem_allowed(p, unlocked_tier)] or unsolved_all
+    pool = [p for p in base_pool if is_problem_allowed(p, unlocked_tier)] or base_pool
 
     need_map, retr_map, skip_map = {}, {}, {}
     for r in conn.execute("SELECT * FROM concepts").fetchall():
@@ -485,7 +503,7 @@ def pick_next_problem_for_user(conn, catalog):
         retr_map[r["name"]] = retr
         skip_map[r["name"]] = r["skips"]
 
-    pool.sort(key=lambda p: score_problem(p, need_map, retr_map, skip_map, True, False), reverse=True)
+    pool.sort(key=lambda p: score_problem(p, need_map, retr_map, skip_map, prefer_medium=(difficulty is None), step_down=False), reverse=True)
     pick = pool[0]
     conn.execute(
         "INSERT OR IGNORE INTO daily_slate (date, slug, slot_type, status) VALUES (?, ?, 'extra', 'pending')",

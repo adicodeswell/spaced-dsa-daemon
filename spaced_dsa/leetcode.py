@@ -285,15 +285,22 @@ def poll_telegram_callbacks(conn, catalog, dry_run: bool = False):
             text = msg_obj["text"].strip()
             chat_id = msg_obj["chat"]["id"]
             if text and not text.startswith("/start"):
-                low = text.lower()
-                if any(k in low for k in ("problem", "question", "/next", "/problem")):
-                    pick = scheduler.pick_next_problem_for_user(conn, catalog)
+                parsed = llm.parse_telegram_query(text, catalog, conn=conn)
+                if parsed["intent"] == "recommend":
+                    pick = scheduler.pick_next_problem_for_user(
+                        conn,
+                        catalog,
+                        topics=parsed["topics"] or None,
+                        difficulty=parsed["difficulty"],
+                        include_solved=parsed["include_solved"],
+                    )
                     if pick:
                         tags = ", ".join(pick["concepts"][:3])
                         url = pick.get("leetcode_url") or f"https://leetcode.com/problems/{pick['slug']}/"
-                        reply = f"*Recommended for you:* *{pick['title']}* [{pick['difficulty']}]\nTopics: {tags}\n{url}"
+                        reply = f"[{pick['title']}]({url}) · `{pick['difficulty']}`\n_{tags}_"
                     else:
-                        reply = "You've solved every problem in the catalog!"
+                        filt = " ".join(filter(None, [parsed["difficulty"], ", ".join(parsed["topics"])])) or "matching"
+                        reply = f"No {'solved' if parsed['include_solved'] else 'unsolved'} {filt} problems left in your catalog."
                 else:
                     ctx = llm.build_llm_context(conn, catalog)
                     reply = llm.call_groq(

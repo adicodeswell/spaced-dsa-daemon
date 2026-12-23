@@ -663,11 +663,11 @@ class TestSpacedDSADaemon(unittest.TestCase):
                 "result": [{"update_id": 88, "message": {"chat": {"id": 99999}, "text": "give me a random problem to solve"}}]
             }
             with patch("spaced_dsa.leetcode.requests.get", return_value=mock_get), \
+                 patch("spaced_dsa.llm.call_groq", return_value='{"intent": "recommend", "topics": [], "difficulty": null, "include_solved": false}'), \
                  patch("spaced_dsa.leetcode.requests.post", return_value=MagicMock(status_code=200)) as mock_post:
                 leetcode.poll_telegram_callbacks(self.conn, SAMPLE_CATALOG, dry_run=False)
                 sent = [c.kwargs["json"]["text"] for c in mock_post.call_args_list if c.args[0].endswith("/sendMessage")]
                 self.assertEqual(len(sent), 1)
-                self.assertIn("Recommended for you:", sent[0])
                 self.assertIn("3Sum", sent[0])
         finally:
             os.environ.pop("TELEGRAM_BOT_TOKEN", None)
@@ -694,6 +694,52 @@ class TestSpacedDSADaemon(unittest.TestCase):
         self.assertEqual((s1b, xp1b), (1, 35))
         s2, xp2 = scheduler.award_streak_and_xp(self.conn, {"difficulty": "Hard"}, today="2026-12-23")
         self.assertEqual((s2, xp2), (2, 85))
+
+    def test_structured_query_parser_and_constrained_picker_15_queries(self):
+        real_probs = cat_mod.load_catalog()
+        db.seed_concepts(self.conn, real_probs)
+        self.conn.execute("INSERT OR IGNORE INTO solved (slug, solved_at) VALUES ('longest-palindromic-substring', ?)", (time.time(),))
+        self.conn.commit()
+
+        cases = [
+            ("sliding window problem", "recommend", ["Sliding Window"], None, False),
+            ("give me a sliding window problem", "recommend", ["Sliding Window"], None, False),
+            ("give me an easy problem to solve", "recommend", [], "Easy", False),
+            ("give me a linked list medium", "recommend", ["Linked List"], "Medium", False),
+            ("hard graph problem", "recommend", ["Graph"], "Hard", False),
+            ("dp problem", "recommend", ["Dynamic Programming"], None, False),
+            ("revise a dynamic programming problem", "recommend", ["Dynamic Programming"], None, True),
+            ("give me a random problem", "recommend", [], None, False),
+            ("binary search easy", "recommend", ["Binary Search"], "Easy", False),
+            ("backtracking medium", "recommend", ["Backtracking"], "Medium", False),
+            ("trie problem", "recommend", ["Trie"], None, False),
+            ("union find", "recommend", ["Union-Find"], None, False),
+            ("monotonic stack", "recommend", ["Monotonic Stack"], None, False),
+            ("stuck on dp transition, give me a hint", "coach", [], None, False),
+            ("how does sliding window work?", "coach", [], None, False),
+        ]
+
+        with patch("spaced_dsa.llm.call_groq", return_value=""):
+            for q, exp_intent, exp_topics, exp_diff, exp_solved in cases:
+                res = llm.parse_telegram_query(q, real_probs, conn=self.conn)
+                self.assertEqual(res["intent"], exp_intent, msg=f"Failed intent for {q!r}: {res}")
+                for t in exp_topics:
+                    self.assertIn(t, res["topics"], msg=f"Missing topic {t} for {q!r}: {res}")
+                self.assertEqual(res["difficulty"], exp_diff, msg=f"Failed difficulty for {q!r}: {res}")
+                self.assertEqual(res["include_solved"], exp_solved, msg=f"Failed include_solved for {q!r}: {res}")
+                if exp_intent == "recommend":
+                    pick = scheduler.pick_next_problem_for_user(
+                        self.conn,
+                        real_probs,
+                        topics=res["topics"] or None,
+                        difficulty=res["difficulty"],
+                        include_solved=res["include_solved"],
+                    )
+                    self.assertIsNotNone(pick, msg=f"No pick for {q!r}")
+                    if exp_topics:
+                        self.assertTrue(set(exp_topics).intersection(pick["concepts"]), msg=f"Wrong topic picked for {q!r}: {pick}")
+                    if exp_diff:
+                        self.assertEqual(pick["difficulty"], exp_diff, msg=f"Wrong difficulty picked for {q!r}: {pick}")
 
 
 if __name__ == "__main__":
