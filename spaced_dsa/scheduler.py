@@ -86,7 +86,63 @@ def score_problem(prob, need_map, retr_map=None, skip_map=None, prefer_medium=Tr
                     break
 
     curriculum_bias = max(0.0, 1.0 - prob["order"] / 2000.0)
-    return ((0.7 * max_need + 0.3 * avg_need) * diff_bonus * ac_mult * readiness) + curriculum_bias
+    core_bonus = 0.35 if prob.get("slug") in config.CORE_INTERVIEW_150 else 0.0
+    return ((0.7 * max_need + 0.3 * avg_need) * diff_bonus * ac_mult * readiness) + curriculum_bias + core_bonus
+
+
+def _pick_revision_problem(conn, catalog, solved_slugs, decaying, chosen_slugs, now: float):
+    """Select a previously solved problem for revision, prioritizing struggled & high-frequency interview problems."""
+    if not solved_slugs:
+        return None
+    solved_rows = conn.execute("SELECT slug, last_rating, solved_at FROM solved").fetchall()
+    solved_meta = {r["slug"]: (r["last_rating"] or 1, r["solved_at"] or 0.0) for r in solved_rows}
+
+    def rev_key(p):
+        slug = p["slug"]
+        rating, solved_at = solved_meta.get(slug, (1, 0.0))
+        is_struggled = 1 if rating >= 4 else 0
+        is_core = 1 if slug in config.CORE_INTERVIEW_150 else 0
+        diff_w = config.DIFF_WEIGHT.get(p["difficulty"], 1.0)
+        days_old = min(90.0, max(0.0, (now - solved_at) / 86400.0))
+        return (is_struggled, is_core, rating, diff_w, days_old)
+
+    # 1. Decaying concept revision (prioritizing core interview & struggled problems)
+    if decaying:
+        decaying.sort(key=lambda x: x[1])
+        weak_concept = decaying[0][0]
+        rev_pool = [
+            p for p in catalog
+            if p["slug"] in solved_slugs and p["slug"] not in chosen_slugs and weak_concept in p["concepts"]
+        ]
+        if rev_pool:
+            rev_pool.sort(key=rev_key, reverse=True)
+            return f"revise:{weak_concept}", rev_pool[0]
+
+    # 2. Struggled solved problems (rating >= 4, >= 3 days old)
+    struggled_pool = [
+        p for p in catalog
+        if p["slug"] in solved_slugs
+        and p["slug"] not in chosen_slugs
+        and solved_meta.get(p["slug"], (1, 0.0))[0] >= 4
+        and solved_meta.get(p["slug"], (1, 0.0))[1] <= now - 3 * 86400
+    ]
+    if struggled_pool:
+        struggled_pool.sort(key=rev_key, reverse=True)
+        return "revise:struggled", struggled_pool[0]
+
+    # 3. Always-on high-frequency solved revision (for problems solved >= 3 days ago)
+    eligible = [
+        p for p in catalog
+        if p["slug"] in solved_slugs
+        and p["slug"] not in chosen_slugs
+        and solved_meta.get(p["slug"], (1, 0.0))[1] <= now - 3 * 86400
+    ]
+    if eligible:
+        eligible.sort(key=rev_key, reverse=True)
+        best = eligible[0]
+        tag = "revise:core-interview" if best["slug"] in config.CORE_INTERVIEW_150 else "revise:spaced"
+        return tag, best
+    return None
 
 
 def pick_special_problem(unsolved, need_map, conn):
@@ -190,41 +246,18 @@ def generate_daily_slate(conn, catalog, dry_run: bool = False):
             chosen.append((f"focus:{forced_concept}", p2))
             chosen_slugs.add(p2["slug"])
 
-    # Dynamic Revision slot: decaying concept (R < 0.80) OR struggled solved problem (last_rating >= 4, >= 3d old)
+    # Dynamic Revision slot: decaying concept, struggled solve, or high-frequency core interview solved problem
     decaying = [
         (c, retr_map[c])
         for c in retr_map
         if retr_map[c] < config.DECAY_THRESHOLD
         and conn.execute("SELECT last_practiced FROM concepts WHERE name = ?", (c,)).fetchone()["last_practiced"] > 0
     ]
-    rev_picked = False
-    if decaying:
-        decaying.sort(key=lambda x: x[1])
-        weak_concept = decaying[0][0]
-        rev_pool = [p for p in catalog if p["slug"] in solved_slugs and weak_concept in p["concepts"]]
-        if rev_pool:
-            rating_rows = conn.execute("SELECT slug, last_rating FROM solved").fetchall()
-            rating_map = {r["slug"]: r["last_rating"] for r in rating_rows}
-            rev_pool.sort(
-                key=lambda p: (rating_map.get(p["slug"], 1), config.DIFF_WEIGHT.get(p["difficulty"], 1.0)),
-                reverse=True,
-            )
-            pr = rev_pool[0]
-            if pr["slug"] not in chosen_slugs:
-                chosen.append((f"revise:{weak_concept}", pr))
-                chosen_slugs.add(pr["slug"])
-                rev_picked = True
-
-    if not rev_picked:
-        struggled = conn.execute(
-            "SELECT slug, last_rating, solved_at FROM solved WHERE last_rating >= 4 AND solved_at <= ? ORDER BY last_rating DESC, solved_at ASC",
-            (now - 3 * 86400,),
-        ).fetchall()
-        for sr in struggled:
-            if sr["slug"] in by_slug and sr["slug"] not in chosen_slugs:
-                chosen.append(("revise:struggled", by_slug[sr["slug"]]))
-                chosen_slugs.add(sr["slug"])
-                break
+    rev_pick = _pick_revision_problem(conn, catalog, solved_slugs, decaying, chosen_slugs, now)
+    if rev_pick:
+        rev_tag, rev_prob = rev_pick
+        chosen.append((rev_tag, rev_prob))
+        chosen_slugs.add(rev_prob["slug"])
 
     # Fill remaining slots up to 3 with progressive Medium-prioritized problems
     while len(chosen) < 3:
@@ -504,7 +537,16 @@ def pick_next_problem_for_user(
         retr_map[r["name"]] = retr
         skip_map[r["name"]] = r["skips"]
 
-    pool.sort(key=lambda p: score_problem(p, need_map, retr_map, skip_map, prefer_medium=(difficulty is None), step_down=False), reverse=True)
+    if include_solved:
+        pool.sort(
+            key=lambda p: (
+                1 if p["slug"] in config.CORE_INTERVIEW_150 else 0,
+                score_problem(p, need_map, retr_map, skip_map, prefer_medium=(difficulty is None), step_down=False),
+            ),
+            reverse=True,
+        )
+    else:
+        pool.sort(key=lambda p: score_problem(p, need_map, retr_map, skip_map, prefer_medium=(difficulty is None), step_down=False), reverse=True)
     pick = pool[0]
     conn.execute(
         "INSERT OR IGNORE INTO daily_slate (date, slug, slot_type, status) VALUES (?, ?, 'extra', 'pending')",

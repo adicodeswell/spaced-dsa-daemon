@@ -761,6 +761,31 @@ class TestSpacedDSADaemon(unittest.TestCase):
         self.assertIsNotNone(pick)
         self.assertEqual(pick["slug"], "stale-ll")
 
+    def test_revision_slot_always_prioritizes_core_interview_solved_problems(self):
+        now = time.time()
+        # Keep all concepts fresh so decaying is empty
+        for r in self.conn.execute("SELECT name FROM concepts").fetchall():
+            self.conn.execute("UPDATE concepts SET last_practiced = ?, stability = 60.0 WHERE name = ?", (now, r["name"]))
+        # Solve two problems 10 days ago with rating=1 (not struggled): one non-core, one core-150 ('lru-cache')
+        extra_cat = list(SAMPLE_CATALOG) + [
+            {"order": 99, "slug": "random-obscure-prob", "title": "Random Obscure", "difficulty": "Hard", "ac_rate": 40.0, "concepts": ["Array"]},
+            {"order": 146, "slug": "lru-cache", "title": "LRU Cache", "difficulty": "Medium", "ac_rate": 45.0, "concepts": ["Linked List"]},
+        ]
+        db.seed_concepts(self.conn, extra_cat)
+        for r in self.conn.execute("SELECT name FROM concepts").fetchall():
+            self.conn.execute("UPDATE concepts SET last_practiced = ?, stability = 60.0 WHERE name = ?", (now, r["name"]))
+        self.conn.execute("INSERT INTO solved (slug, solved_at, last_rating) VALUES ('random-obscure-prob', ?, 1)", (now - 10 * 86400,))
+        self.conn.execute("INSERT INTO solved (slug, solved_at, last_rating) VALUES ('lru-cache', ?, 1)", (now - 10 * 86400,))
+        self.conn.commit()
+
+        with patch("spaced_dsa.notifier.send_whatsapp"):
+            scheduler.generate_daily_slate(self.conn, extra_cat, dry_run=False)
+        today = dt.date.today().isoformat()
+        rev = self.conn.execute("SELECT slug, slot_type FROM daily_slate WHERE date = ? AND slot_type LIKE 'revise:%'", (today,)).fetchone()
+        self.assertIsNotNone(rev)
+        self.assertEqual(rev["slug"], "lru-cache")
+        self.assertEqual(rev["slot_type"], "revise:core-interview")
+
 
 if __name__ == "__main__":
     unittest.main()
