@@ -25,8 +25,11 @@ SpacedDSA separates **deterministic scheduling** (SQLite + FSRS/avoidance math) 
                               │
                               ▼
 ┌─────────────────────────────────────────────────────────────────────┐
-│ Local Storage                                                       │
-│ • problems.json  (713 problems: slug, difficulty, order, concepts)  │
+│ Local Storage & Modular Packages                                    │
+│ • spaced_dsa/    (config, catalog, db, leetcode, llm, notifier,     │
+│                   scheduler)                                        │
+│ • data/problems.json  (713 problems: slug, difficulty, order, tags) │
+│ • tests/test_spaced_dsa.py  (13 unit tests)                         │
 │ • state.db (SQLite)                                                 │
 │   ├─ concepts    (name, stability, last_practiced, skips)           │
 │   ├─ solved      (slug, solved_at, source)                          │
@@ -55,10 +58,12 @@ SpacedDSA separates **deterministic scheduling** (SQLite + FSRS/avoidance math) 
    - **On Solve (`--sync`)**: `stability` grows (`min(180.0, stability * 1.8)`), `last_practiced` updates, and `skips` resets to `0`.
    - **On Struggle (`--stuck`)**: `stability` halves (`max(2.0, stability * 0.5)`).
 
-2. **Avoidance & Progressive Scoring**:
+2. **Avoidance, Canonical Concepts & Prerequisite DAG**:
+   - Duplicate/plural tags (e.g., `Trees` → `Tree`, `1-D DP` / `2-D DP` → `Dynamic Programming`) are normalized into canonical concepts via `CONCEPT_ALIASES`.
    - Unsolved problems from previous days are rolled over as `skipped`, incrementing `skips` on their concepts.
    - **Need**: $\text{need} = (1 - R) + 0.65 \times \text{skips}$.
    - **Medium Priority**: Problem scoring weights **Medium (`3.0`)** > **Hard (`1.8`)** > **Easy (`1.2`)**.
+   - **Prerequisite Readiness**: Advanced topics (e.g., `Topological Sort`, `Shortest Path`, `Segment Tree`) receive a `0.65` readiness multiplier if their prerequisites (`Graph`, `BFS`, `DFS`, `Tree`) have `retrievability < 0.50` or `skips >= 2`.
    - **Step-Down On-Ramp**: At `skips >= 3`, difficulty weights shift (`Easy: 2.5, Medium: 2.0, Hard: 0.5`) to provide an approachable entry point.
 
 3. **Daily 3-Problem Slate**:
@@ -165,8 +170,14 @@ python3 algo_daemon.py --sync
 # Log a struggle on today's slate and get a Groq hint + prerequisite
 python3 algo_daemon.py --stuck "struggling with state transitions in 2D DP"
 
+# Backfill historical solved problems (uses LEETCODE_SESSION if set in .env)
+python3 algo_daemon.py --backfill
+
 # View top 10 highest-need / most-avoided concepts
 python3 algo_daemon.py --stats
+
+# Run the unit test suite
+python3 -m unittest discover -s tests -v
 ```
 
 ## Common Setup Challenges & Troubleshooting
