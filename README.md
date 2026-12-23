@@ -1,6 +1,27 @@
 # SpacedDSA Daemon
 
-A lightweight, single-script Python daemon that syncs your LeetCode submission history with a curated 713-problem DSA catalog (`problems.json`), schedules **3 daily problems** using an FSRS-inspired forgetting curve and topic-avoidance tracker, and delivers daily slates + solve confirmations via **WhatsApp (Twilio)** with on-demand **Groq LLM** coaching.
+A lightweight, cross-platform Python daemon that syncs your LeetCode submissions with a curated **713-problem DSA catalog**, selects **3 daily problems** using an FSRS-inspired forgetting curve and topic-avoidance tracker, and sends daily slates, solve confirmations, and 5-level mindset prompts via **WhatsApp (Twilio)** with cached **Groq LLM** coaching.
+
+## Quick Start (One-Command Interactive Setup)
+
+Clone the repository and run the installer for your OS—it installs dependencies, validates your LeetCode username, generates `.env`, runs an initial backfill/preview, and configures background scheduling automatically:
+
+### Linux & macOS
+```bash
+git clone https://github.com/adicodeswell/spaced-dsa-daemon.git
+cd spaced-dsa-daemon
+./install.sh
+```
+
+### Windows (PowerShell)
+```powershell
+git clone https://github.com/adicodeswell/spaced-dsa-daemon.git
+cd spaced-dsa-daemon
+.\install.ps1
+```
+*(If PowerShell blocks scripts, run `Set-ExecutionPolicy -Scope Process Bypass` first, or run `py -3 install.py` directly.)*
+
+---
 
 ## Architecture
 

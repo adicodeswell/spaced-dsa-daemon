@@ -259,6 +259,24 @@ class TestSpacedDSADaemon(unittest.TestCase):
         slate_slugs = {r["slug"] for r in self.conn.execute("SELECT slug FROM daily_slate WHERE date = ?", (today,)).fetchall()}
         self.assertTrue(slate_slugs.isdisjoint({"two-sum", "3sum", "coin-change"}))
 
+    def test_installer_helpers_and_windows_mac_linux_schedulers(self):
+        import install as inst
+
+        self.assertEqual(inst.normalize_whatsapp_number("9821709422"), "whatsapp:+9821709422")
+        self.assertEqual(inst.normalize_whatsapp_number("+919821709422"), "whatsapp:+919821709422")
+        self.assertEqual(inst.normalize_whatsapp_number("whatsapp:+14155238886"), "whatsapp:+14155238886")
+
+        env_file = Path(self.tmp.name) / ".env"
+        inst.write_env_file({"LEETCODE_USERNAME": "dev_adijha", "GROQ_MODEL": "llama-3.3-70b-versatile"}, env_path=env_file)
+        self.assertIn("LEETCODE_USERNAME=dev_adijha", env_file.read_text(encoding="utf-8"))
+
+        with patch("install.subprocess.run") as mock_run:
+            inst.setup_windows_tasks()
+            self.assertEqual(mock_run.call_count, 4)
+            cmds = [" ".join(c.args[0]) for c in mock_run.call_args_list]
+            self.assertTrue(any("SpacedDSA-Daily" in c and "05:00" in c for c in cmds))
+            self.assertTrue(any("SpacedDSA-Sync" in c and "/MO 5" in c for c in cmds))
+
 
 if __name__ == "__main__":
     unittest.main()
