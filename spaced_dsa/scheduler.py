@@ -40,6 +40,28 @@ def score_problem(prob, need_map, retr_map=None, skip_map=None, prefer_medium=Tr
     return ((0.7 * max_need + 0.3 * avg_need) * diff_bonus * readiness) + curriculum_bias
 
 
+def pick_special_problem(unsolved, need_map, conn):
+    """Pick a 4th harder stretch problem (Hard-prioritized, multi-concept synthesis)."""
+    if not unsolved:
+        return None
+    hard_or_med = [p for p in unsolved if p["difficulty"] in ("Hard", "Medium")] or unsolved
+    weak_rows = conn.execute(
+        "SELECT name FROM concepts WHERE stability <= 7.0 OR skips > 0"
+    ).fetchall()
+    weak_set = {r["name"] for r in weak_rows}
+
+    def special_score(p):
+        diff_w = {"Hard": 3.5, "Medium": 2.0, "Easy": 0.5}.get(p["difficulty"], 1.0)
+        tags = set(p.get("concepts", []))
+        multi_bonus = min(len(tags), 4) * 0.6
+        weak_overlap = 1.2 if tags.intersection(weak_set) else 0.0
+        need_avg = sum(need_map.get(c, 0.5) for c in tags) / max(1, len(tags))
+        return diff_w * (1.0 + need_avg) + multi_bonus + weak_overlap
+
+    hard_or_med.sort(key=special_score, reverse=True)
+    return hard_or_med[0]
+
+
 def generate_daily_slate(conn, catalog, dry_run: bool = False):
     today = dt.date.today().isoformat()
     existing = conn.execute("SELECT * FROM daily_slate WHERE date = ?", (today,)).fetchall()
@@ -137,6 +159,13 @@ def generate_daily_slate(conn, catalog, dry_run: bool = False):
         chosen.append(("progressive", pick))
         chosen_slugs.add(pick["slug"])
 
+    # Slot 4: 1 Special Problem (Harder stretch / multi-concept blind challenge)
+    rem_special = [p for p in unsolved if p["slug"] not in chosen_slugs]
+    special = pick_special_problem(rem_special, need_map, conn)
+    if special:
+        chosen.append(("special", special))
+        chosen_slugs.add(special["slug"])
+
     if not dry_run:
         for slot_type, p in chosen:
             conn.execute(
@@ -146,10 +175,13 @@ def generate_daily_slate(conn, catalog, dry_run: bool = False):
         conn.commit()
 
     missed = [c for c, s in top_skipped[:3] if s > 0]
-    lines = [f"*SpacedDSA Daily Slate ({today})*", "Pick at least 1 (solving all 3 boosts mastery):"]
+    lines = [f"*SpacedDSA Daily Slate ({today})*", "Pick at least 1 of 3 daily problems + 1 Special Challenge:"]
     for i, (slot_type, p) in enumerate(chosen, 1):
-        tags = ", ".join(p["concepts"][:3])
-        lines.append(f"\n{i}. *{p['title']}* [{p['difficulty']}] ({slot_type})\n   Topics: {tags}\n   {p['leetcode_url']}")
+        if slot_type == "special":
+            lines.append(f"\n{i}. *{p['title']}* [{p['difficulty']}] (special — blind challenge)\n   {p['leetcode_url']}")
+        else:
+            tags = ", ".join(p["concepts"][:3])
+            lines.append(f"\n{i}. *{p['title']}* [{p['difficulty']}] ({slot_type})\n   Topics: {tags}\n   {p['leetcode_url']}")
 
     if missed:
         ctx = llm.build_llm_context(conn, catalog)

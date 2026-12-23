@@ -91,8 +91,9 @@ class TestSpacedDSADaemon(unittest.TestCase):
         self.assertEqual(graph_row["skips"], 2)
         today = dt.date.today().isoformat()
         slate = self.conn.execute("SELECT * FROM daily_slate WHERE date = ?", (today,)).fetchall()
-        self.assertEqual(len(slate), 3)
+        self.assertEqual(len(slate), 4)
         self.assertTrue(any(r["slot_type"] == "focus:Graph" for r in slate))
+        self.assertTrue(any(r["slot_type"] == "special" for r in slate))
         mock_wa.assert_called_once()
 
     def test_progressive_followup_chaining(self):
@@ -421,6 +422,18 @@ class TestSpacedDSADaemon(unittest.TestCase):
         finally:
             os.environ.pop("TELEGRAM_BOT_TOKEN", None)
             os.environ.pop("TELEGRAM_CHAT_ID", None)
+
+    def test_special_problem_is_fourth_slot_and_prefers_hard(self):
+        ext_catalog = SAMPLE_CATALOG + [
+            {"order": 8, "slug": "trapping-rain-water", "title": "Trapping Rain Water", "difficulty": "Hard", "concepts": ["Array", "Two Pointers", "Stack", "Dynamic Programming"], "leetcode_url": "https://leetcode.com/problems/trapping-rain-water/"},
+        ]
+        with patch("spaced_dsa.notifier.send_whatsapp") as mock_wa:
+            scheduler.generate_daily_slate(self.conn, ext_catalog, dry_run=False)
+        today = dt.date.today().isoformat()
+        spec = self.conn.execute("SELECT slug FROM daily_slate WHERE date = ? AND slot_type = 'special'", (today,)).fetchone()
+        self.assertIsNotNone(spec)
+        self.assertEqual(spec["slug"], "trapping-rain-water")
+        self.assertIn("special — blind challenge", mock_wa.call_args.args[0])
 
 
 if __name__ == "__main__":
