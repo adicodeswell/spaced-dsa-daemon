@@ -59,8 +59,8 @@ SpacedDSA separates **deterministic scheduling** (SQLite + FSRS/avoidance math) 
 │ Local Storage & Modular Packages                                    │
 │ • spaced_dsa/    (config, catalog, db, leetcode, llm, notifier,     │
 │                   scheduler)                                        │
-│ • data/problems.json  (713 problems: slug, difficulty, order, tags) │
-│ • tests/test_spaced_dsa.py  (13 unit tests)                         │
+│ • data/problems.json  (697 pure-DSA problems: slug, difficulty, tags) │
+│ • tests/test_spaced_dsa.py  (26 unit & CLI tests)                   │
 │ • state.db (SQLite)                                                 │
 │   ├─ concepts    (name, stability, last_practiced, skips)           │
 │   ├─ solved      (slug, solved_at, source)                          │
@@ -91,6 +91,7 @@ SpacedDSA separates **deterministic scheduling** (SQLite + FSRS/avoidance math) 
 
 2. **Avoidance, Canonical Concepts & Prerequisite DAG**:
    - Duplicate/plural tags (e.g., `Trees` → `Tree`, `1-D DP` / `2-D DP` → `Dynamic Programming`) are normalized into canonical concepts via `CONCEPT_ALIASES`.
+   - Non-DSA tags (`JavaScript`, `Database`, `Shell`, `Concurrency`, `pandas`) are automatically filtered out by `load_catalog()`.
    - Unsolved problems from previous days are rolled over as `skipped`, incrementing `skips` on their concepts.
    - **Need**: $\text{need} = (1 - R) + 0.65 \times \text{skips}$.
    - **Medium Priority**: Problem scoring weights **Medium (`3.0`)** > **Hard (`1.8`)** > **Easy (`1.2`)**.

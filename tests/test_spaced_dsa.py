@@ -2,6 +2,7 @@
 """Comprehensive unit tests for SpacedDSA Daemon decisions and modular packages."""
 
 import datetime as dt
+import json
 import os
 import tempfile
 import time
@@ -471,6 +472,45 @@ class TestSpacedDSADaemon(unittest.TestCase):
         with patch("spaced_dsa.notifier.send_whatsapp") as mock_wa2:
             scheduler.check_and_replenish_slate(self.conn, ext_catalog, dry_run=False)
             mock_wa2.assert_not_called()
+
+    def test_load_catalog_filters_non_dsa_tags_from_disk(self):
+        tmp_cat = Path(self.tmp.name) / "cat.json"
+        tmp_cat.write_text(
+            json.dumps([
+                {"order": 1, "slug": "memoize", "title": "Memoize", "difficulty": "Medium", "concepts": ["JavaScript"]},
+                {"order": 2, "slug": "combine-two-tables", "title": "Combine Two Tables", "difficulty": "Easy", "concepts": ["Database"]},
+                {"order": 3, "slug": "two-sum", "title": "Two Sum", "difficulty": "Easy", "concepts": ["Array", "Hash Table"]},
+            ]),
+            encoding="utf-8",
+        )
+        loaded = cat_mod.load_catalog(tmp_cat)
+        self.assertEqual([p["slug"] for p in loaded], ["two-sum"])
+
+    def test_daily_slate_never_picks_non_dsa_even_with_high_need(self):
+        tmp_cat = Path(self.tmp.name) / "cat.json"
+        tmp_cat.write_text(json.dumps(SAMPLE_CATALOG + [
+            {"order": 99, "slug": "debounce", "title": "Debounce", "difficulty": "Medium", "concepts": ["JavaScript"]},
+        ]), encoding="utf-8")
+        loaded = cat_mod.load_catalog(tmp_cat)
+        self.conn.execute("INSERT OR IGNORE INTO concepts (name, skips) VALUES ('JavaScript', 10)")
+        self.conn.commit()
+        with patch("spaced_dsa.notifier.send_whatsapp"):
+            scheduler.generate_daily_slate(self.conn, loaded, dry_run=False)
+        today = dt.date.today().isoformat()
+        slugs = {r["slug"] for r in self.conn.execute("SELECT slug FROM daily_slate WHERE date = ?", (today,)).fetchall()}
+        self.assertNotIn("debounce", slugs)
+
+    def test_cli_end_to_end_dry_run_and_stats(self):
+        import subprocess
+        import sys
+        for flag in (["--daily", "--dry-run"], ["--stats"]):
+            res = subprocess.run(
+                [sys.executable, str(config.BASE_DIR / "algo_daemon.py"), *flag],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
 
 
 if __name__ == "__main__":
