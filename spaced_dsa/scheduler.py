@@ -1,0 +1,193 @@
+"""FSRS-inspired decay, avoidance scoring, prerequisite readiness, and daily slate selection."""
+
+import datetime as dt
+import math
+import time
+
+from spaced_dsa import config, db, leetcode, llm, notifier
+
+
+def concept_need(row, now: float) -> tuple[float, float]:
+    days_since = 30.0 if row["last_practiced"] <= 0 else max(0.0, (now - row["last_practiced"]) / 86400.0)
+    retrievability = math.exp(-days_since / max(1.0, row["stability"]))
+    need = (1.0 - retrievability) + 0.65 * row["skips"]
+    return need, retrievability
+
+
+def score_problem(prob, need_map, retr_map=None, skip_map=None, prefer_medium=True, step_down=False):
+    tags = prob.get("concepts", [])
+    if not tags:
+        return 0.0
+    max_need = max(need_map.get(c, 0.5) for c in tags)
+    avg_need = sum(need_map.get(c, 0.5) for c in tags) / len(tags)
+    diff = prob["difficulty"]
+    if step_down:
+        diff_bonus = {"Easy": 2.5, "Medium": 2.0, "Hard": 0.5}.get(diff, 1.0)
+    elif prefer_medium:
+        diff_bonus = config.DIFF_WEIGHT.get(diff, 1.0)
+    else:
+        diff_bonus = 1.0
+
+    readiness = 1.0
+    if retr_map is not None:
+        for c in tags:
+            for prereq in config.PREREQUISITES.get(c, []):
+                if retr_map.get(prereq, 0.0) < 0.50 or (skip_map and skip_map.get(prereq, 0) >= 2):
+                    readiness = 0.65
+                    break
+
+    curriculum_bias = max(0.0, 1.0 - prob["order"] / 2000.0)
+    return ((0.7 * max_need + 0.3 * avg_need) * diff_bonus * readiness) + curriculum_bias
+
+
+def generate_daily_slate(conn, catalog, dry_run: bool = False):
+    today = dt.date.today().isoformat()
+    existing = conn.execute("SELECT * FROM daily_slate WHERE date = ?", (today,)).fetchall()
+    if existing:
+        print(f"Slate for {today} already exists ({len(existing)} problems).")
+        if not dry_run:
+            return
+
+    db.rollup_previous_skips(conn, catalog, today)
+    now = time.time()
+    solved_slugs = {r["slug"] for r in conn.execute("SELECT slug FROM solved").fetchall()}
+    by_slug = {p["slug"]: p for p in catalog}
+
+    concept_rows = conn.execute("SELECT * FROM concepts").fetchall()
+    need_map, retr_map, skip_map = {}, {}, {}
+    for r in concept_rows:
+        need, retr = concept_need(r, now)
+        need_map[r["name"]] = need
+        retr_map[r["name"]] = retr
+        skip_map[r["name"]] = r["skips"]
+
+    unsolved = [p for p in catalog if p["slug"] not in solved_slugs]
+    chosen = []
+    chosen_slugs = set()
+
+    # Slot 1: Progressive follow-up from the last solved problem (prioritizing Medium)
+    last_row = conn.execute("SELECT value FROM meta WHERE key = 'last_solved_slug'").fetchone()
+    if last_row and last_row["value"] in by_slug:
+        last_prob = by_slug[last_row["value"]]
+        last_tags = set(last_prob["concepts"])
+        followups = [
+            p for p in unsolved
+            if last_tags.intersection(p["concepts"]) and p["order"] > last_prob["order"] - 50
+        ]
+        if followups:
+            followups.sort(
+                key=lambda p: (
+                    len(last_tags.intersection(p["concepts"])) * config.DIFF_WEIGHT.get(p["difficulty"], 1.0),
+                    -abs(p["order"] - last_prob["order"]),
+                ),
+                reverse=True,
+            )
+            p1 = followups[0]
+            chosen.append(("follow-up", p1))
+            chosen_slugs.add(p1["slug"])
+
+    # Slot 2: Highest-need / most-skipped concepts
+    top_skipped = sorted(skip_map.items(), key=lambda x: x[1], reverse=True)
+    forced_concept = top_skipped[0][0] if top_skipped and top_skipped[0][1] >= 2 else None
+    step_down = bool(forced_concept and skip_map[forced_concept] >= 3)
+
+    candidates = [p for p in unsolved if p["slug"] not in chosen_slugs]
+    if forced_concept:
+        forced_pool = [p for p in candidates if forced_concept in p["concepts"]]
+        if forced_pool:
+            forced_pool.sort(key=lambda p: score_problem(p, need_map, retr_map, skip_map, True, step_down), reverse=True)
+            p2 = forced_pool[0]
+            chosen.append((f"focus:{forced_concept}", p2))
+            chosen_slugs.add(p2["slug"])
+
+    # Dynamic Revision slot: ONLY if a practiced concept's retrievability < DECAY_THRESHOLD
+    decaying = [
+        (c, retr_map[c])
+        for c in retr_map
+        if retr_map[c] < config.DECAY_THRESHOLD
+        and conn.execute("SELECT last_practiced FROM concepts WHERE name = ?", (c,)).fetchone()["last_practiced"] > 0
+    ]
+    if decaying:
+        decaying.sort(key=lambda x: x[1])
+        weak_concept = decaying[0][0]
+        rev_pool = [p for p in catalog if p["slug"] in solved_slugs and weak_concept in p["concepts"]]
+        if rev_pool:
+            rev_pool.sort(key=lambda p: config.DIFF_WEIGHT.get(p["difficulty"], 1.0), reverse=True)
+            pr = rev_pool[0]
+            if pr["slug"] not in chosen_slugs:
+                chosen.append((f"revise:{weak_concept}", pr))
+                chosen_slugs.add(pr["slug"])
+
+    # Fill remaining slots up to 3 with progressive Medium-prioritized problems
+    while len(chosen) < 3:
+        rem = [p for p in unsolved if p["slug"] not in chosen_slugs]
+        if not rem:
+            break
+        if forced_concept and len(chosen) < 2:
+            pool = [p for p in rem if forced_concept in p["concepts"]] or rem
+        else:
+            pool = rem
+        pool.sort(key=lambda p: score_problem(p, need_map, retr_map, skip_map, True, step_down), reverse=True)
+        pick = pool[0]
+        chosen.append(("progressive", pick))
+        chosen_slugs.add(pick["slug"])
+
+    if not dry_run:
+        for slot_type, p in chosen:
+            conn.execute(
+                "INSERT OR IGNORE INTO daily_slate (date, slug, slot_type, status) VALUES (?, ?, ?, 'pending')",
+                (today, p["slug"], slot_type),
+            )
+        conn.commit()
+
+    missed = [c for c, s in top_skipped[:3] if s > 0]
+    lines = [f"*SpacedDSA Daily Slate ({today})*", "Pick at least 1 (solving all 3 boosts mastery):"]
+    for i, (slot_type, p) in enumerate(chosen, 1):
+        tags = ", ".join(p["concepts"][:3])
+        lines.append(f"\n{i}. *{p['title']}* [{p['difficulty']}] ({slot_type})\n   Topics: {tags}\n   {p['leetcode_url']}")
+
+    if missed:
+        ctx = llm.build_llm_context(conn, catalog)
+        refresher = llm.call_groq(
+            f"{ctx}\nSkipped concepts: {', '.join(missed)}. "
+            "Give a 2-sentence ultra-concise pattern reminder to help them start today's problem.",
+            conn=conn,
+            ttl_hours=168.0,
+        )
+        lines.append(f"\n*Skipped Concepts Alert:* {', '.join(missed)}")
+        if refresher:
+            lines.append(f"Tip: {refresher}")
+
+    notifier.send_whatsapp("\n".join(lines), dry_run=dry_run)
+
+
+def send_reminder(conn, catalog, dry_run: bool = False):
+    leetcode.sync_leetcode(conn, catalog, dry_run=dry_run)
+    today = dt.date.today().isoformat()
+    rows = conn.execute("SELECT slug, slot_type, status FROM daily_slate WHERE date = ?", (today,)).fetchall()
+    if not rows:
+        print(f"No slate found for {today}.")
+        return
+    if any(r["status"] == "solved" for r in rows):
+        print("Daily target already met; skipping reminder.")
+        return
+    by_slug = {p["slug"]: p for p in catalog}
+    lines = [f"*SpacedDSA Reminder ({today})*", "You haven't solved a problem from today's slate yet:"]
+    for i, r in enumerate(rows, 1):
+        p = by_slug.get(r["slug"])
+        if p:
+            lines.append(f"{i}. *{p['title']}* [{p['difficulty']}] - {p['leetcode_url']}")
+    notifier.send_whatsapp("\n".join(lines), dry_run=dry_run)
+
+
+def print_stats(conn):
+    now = time.time()
+    rows = conn.execute("SELECT * FROM concepts").fetchall()
+    scored = []
+    for r in rows:
+        need, retr = concept_need(r, now)
+        scored.append((need, retr, r["skips"], r["stability"], r["name"]))
+    scored.sort(reverse=True)
+    print("Top 10 Highest-Need Concepts:")
+    for need, retr, skips, stab, name in scored[:10]:
+        print(f"  {name:25s} | need={need:.2f} | retr={retr:.2f} | skips={skips} | stab={stab:.1f}d")

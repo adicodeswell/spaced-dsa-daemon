@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""Comprehensive unit tests for SpacedDSA Daemon decisions and scheduling rules."""
+"""Comprehensive unit tests for SpacedDSA Daemon decisions and modular packages."""
 
 import datetime as dt
-import hashlib
-import json
 import os
 import tempfile
 import time
@@ -11,7 +9,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import algo_daemon as ad
+from spaced_dsa import catalog as cat_mod
+from spaced_dsa import config, db, leetcode, llm, scheduler
 
 
 SAMPLE_CATALOG = [
@@ -28,24 +27,25 @@ SAMPLE_CATALOG = [
 class TestSpacedDSADaemon(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.orig_db = ad.DB_PATH
-        ad.DB_PATH = Path(self.tmp.name) / "test_state.db"
-        self.conn = ad.get_db()
-        ad.seed_concepts(self.conn, SAMPLE_CATALOG)
+        self.orig_db = config.DB_PATH
+        config.DB_PATH = Path(self.tmp.name) / "test_state.db"
+        self.conn = db.get_db()
+        db.seed_concepts(self.conn, SAMPLE_CATALOG)
 
     def tearDown(self):
         self.conn.close()
-        ad.DB_PATH = self.orig_db
+        config.DB_PATH = self.orig_db
         self.tmp.cleanup()
 
     def test_catalog_exists_and_sanitized(self):
-        catalog = ad.load_catalog()
-        self.assertGreaterEqual(len(catalog), 700)
-        diffs = {p["difficulty"] for p in catalog}
+        probs = cat_mod.load_catalog()
+        self.assertGreaterEqual(len(probs), 700)
+        diffs = {p["difficulty"] for p in probs}
         self.assertEqual(diffs, {"Easy", "Medium", "Hard"})
-        code_text = Path(ad.__file__).read_text(encoding="utf-8").lower()
-        self.assertNotIn("algomaster", code_text)
-        self.assertNotIn("neetcode", code_text)
+        for py_file in Path(config.BASE_DIR / "spaced_dsa").glob("*.py"):
+            txt = py_file.read_text(encoding="utf-8").lower()
+            self.assertNotIn("algomaster", txt)
+            self.assertNotIn("neetcode", txt)
 
     def test_fsrs_decay_and_need_ordering(self):
         now = time.time()
@@ -54,19 +54,19 @@ class TestSpacedDSADaemon(unittest.TestCase):
         self.conn.commit()
         r_fresh = self.conn.execute("SELECT * FROM concepts WHERE name = 'Array'").fetchone()
         r_stale = self.conn.execute("SELECT * FROM concepts WHERE name = 'Graph'").fetchone()
-        need_fresh, retr_fresh = ad.concept_need(r_fresh, now)
-        need_stale, retr_stale = ad.concept_need(r_stale, now)
+        need_fresh, retr_fresh = scheduler.concept_need(r_fresh, now)
+        need_stale, retr_stale = scheduler.concept_need(r_stale, now)
         self.assertGreater(retr_fresh, 0.95)
         self.assertLess(retr_stale, 0.30)
         self.assertGreater(need_stale, need_fresh)
 
     def test_medium_prioritized_over_easy_normally(self):
         need_map = {"Graph": 1.0, "BFS": 1.0}
-        med = SAMPLE_CATALOG[2]   # Number of Islands [Medium]
-        easy = SAMPLE_CATALOG[3]  # Flood Fill [Easy]
+        med = SAMPLE_CATALOG[2]
+        easy = SAMPLE_CATALOG[3]
         self.assertGreater(
-            ad.score_problem(med, need_map, prefer_medium=True, step_down=False),
-            ad.score_problem(easy, need_map, prefer_medium=True, step_down=False),
+            scheduler.score_problem(med, need_map, prefer_medium=True, step_down=False),
+            scheduler.score_problem(easy, need_map, prefer_medium=True, step_down=False),
         )
 
     def test_step_down_on_chronic_avoidance(self):
@@ -74,8 +74,8 @@ class TestSpacedDSADaemon(unittest.TestCase):
         med = SAMPLE_CATALOG[2]
         easy = SAMPLE_CATALOG[3]
         self.assertGreater(
-            ad.score_problem(easy, need_map, prefer_medium=True, step_down=True),
-            ad.score_problem(med, need_map, prefer_medium=True, step_down=True),
+            scheduler.score_problem(easy, need_map, prefer_medium=True, step_down=True),
+            scheduler.score_problem(med, need_map, prefer_medium=True, step_down=True),
         )
 
     def test_rollup_skips_and_forced_focus_in_daily_slate(self):
@@ -84,8 +84,8 @@ class TestSpacedDSADaemon(unittest.TestCase):
         self.conn.execute("UPDATE concepts SET skips = 1 WHERE name = 'Graph'")
         self.conn.commit()
 
-        with patch.object(ad, "send_whatsapp") as mock_wa, patch.object(ad, "call_groq", return_value="Use BFS/DFS."):
-            ad.generate_daily_slate(self.conn, SAMPLE_CATALOG, dry_run=False)
+        with patch("spaced_dsa.notifier.send_whatsapp") as mock_wa, patch("spaced_dsa.llm.call_groq", return_value="Use BFS/DFS."):
+            scheduler.generate_daily_slate(self.conn, SAMPLE_CATALOG, dry_run=False)
 
         graph_row = self.conn.execute("SELECT skips FROM concepts WHERE name = 'Graph'").fetchone()
         self.assertEqual(graph_row["skips"], 2)
@@ -103,8 +103,8 @@ class TestSpacedDSADaemon(unittest.TestCase):
             self.conn.execute("UPDATE concepts SET last_practiced = ? WHERE name = ?", (now, c))
         self.conn.commit()
 
-        with patch.object(ad, "send_whatsapp"):
-            ad.generate_daily_slate(self.conn, SAMPLE_CATALOG, dry_run=False)
+        with patch("spaced_dsa.notifier.send_whatsapp"):
+            scheduler.generate_daily_slate(self.conn, SAMPLE_CATALOG, dry_run=False)
 
         today = dt.date.today().isoformat()
         followup = self.conn.execute("SELECT slug FROM daily_slate WHERE date = ? AND slot_type = 'follow-up'", (today,)).fetchone()
@@ -113,25 +113,23 @@ class TestSpacedDSADaemon(unittest.TestCase):
 
     def test_dynamic_revision_only_when_decayed(self):
         now = time.time()
-        # All concepts fresh -> no revise slot
         for r in self.conn.execute("SELECT name FROM concepts").fetchall():
             self.conn.execute("UPDATE concepts SET last_practiced = ?, stability = 30.0 WHERE name = ?", (now, r["name"]))
         self.conn.execute("INSERT INTO solved (slug, solved_at) VALUES ('coin-change', ?)", (now,))
         self.conn.commit()
 
-        with patch.object(ad, "send_whatsapp"):
-            ad.generate_daily_slate(self.conn, SAMPLE_CATALOG, dry_run=False)
+        with patch("spaced_dsa.notifier.send_whatsapp"):
+            scheduler.generate_daily_slate(self.conn, SAMPLE_CATALOG, dry_run=False)
         today = dt.date.today().isoformat()
         slots = [r["slot_type"] for r in self.conn.execute("SELECT slot_type FROM daily_slate WHERE date = ?", (today,)).fetchall()]
         self.assertFalse(any(s.startswith("revise:") for s in slots))
 
-        # Now decay Dynamic Programming below 0.70 -> revise:Dynamic Programming must appear
         self.conn.execute("DELETE FROM daily_slate WHERE date = ?", (today,))
         self.conn.execute("UPDATE concepts SET last_practiced = ?, stability = 5.0 WHERE name = 'Dynamic Programming'", (now - 10 * 86400,))
         self.conn.commit()
 
-        with patch.object(ad, "send_whatsapp"):
-            ad.generate_daily_slate(self.conn, SAMPLE_CATALOG, dry_run=False)
+        with patch("spaced_dsa.notifier.send_whatsapp"):
+            scheduler.generate_daily_slate(self.conn, SAMPLE_CATALOG, dry_run=False)
         slots2 = [r["slot_type"] for r in self.conn.execute("SELECT slot_type FROM daily_slate WHERE date = ?", (today,)).fetchall()]
         self.assertIn("revise:Dynamic Programming", slots2)
 
@@ -142,8 +140,8 @@ class TestSpacedDSADaemon(unittest.TestCase):
         self.conn.commit()
 
         fake_ac = [{"title": "Course Schedule", "titleSlug": "course-schedule", "timestamp": str(int(time.time()))}]
-        with patch.object(ad, "fetch_leetcode_recent_ac", return_value=fake_ac), patch.object(ad, "send_whatsapp") as mock_wa:
-            ad.sync_leetcode(self.conn, SAMPLE_CATALOG, dry_run=False)
+        with patch.object(leetcode, "fetch_leetcode_recent_ac", return_value=fake_ac), patch("spaced_dsa.notifier.send_whatsapp") as mock_wa:
+            leetcode.sync_leetcode(self.conn, SAMPLE_CATALOG, dry_run=False)
 
         graph = self.conn.execute("SELECT skips, stability FROM concepts WHERE name = 'Graph'").fetchone()
         self.assertEqual(graph["skips"], 0)
@@ -157,14 +155,14 @@ class TestSpacedDSADaemon(unittest.TestCase):
         self.conn.execute("INSERT INTO daily_slate (date, slug, slot_type, status) VALUES (?, '3sum', 'progressive', 'pending')", (today,))
         self.conn.commit()
 
-        with patch.object(ad, "fetch_leetcode_recent_ac", return_value=[]), patch.object(ad, "send_whatsapp") as mock_wa:
-            ad.send_reminder(self.conn, SAMPLE_CATALOG, dry_run=False)
+        with patch.object(leetcode, "fetch_leetcode_recent_ac", return_value=[]), patch("spaced_dsa.notifier.send_whatsapp") as mock_wa:
+            scheduler.send_reminder(self.conn, SAMPLE_CATALOG, dry_run=False)
             mock_wa.assert_called_once()
 
         self.conn.execute("UPDATE daily_slate SET status = 'solved' WHERE date = ? AND slug = '3sum'", (today,))
         self.conn.commit()
-        with patch.object(ad, "fetch_leetcode_recent_ac", return_value=[]), patch.object(ad, "send_whatsapp") as mock_wa2:
-            ad.send_reminder(self.conn, SAMPLE_CATALOG, dry_run=False)
+        with patch.object(leetcode, "fetch_leetcode_recent_ac", return_value=[]), patch("spaced_dsa.notifier.send_whatsapp") as mock_wa2:
+            scheduler.send_reminder(self.conn, SAMPLE_CATALOG, dry_run=False)
             mock_wa2.assert_not_called()
 
     def test_stuck_halves_stability_and_llm_cache_hits(self):
@@ -178,17 +176,48 @@ class TestSpacedDSADaemon(unittest.TestCase):
         mock_resp.json.return_value = {"choices": [{"message": {"content": "Try 1D bottom-up DP first."}}]}
         mock_resp.raise_for_status.return_value = None
 
-        with patch("algo_daemon.requests.post", return_value=mock_resp) as mock_post:
-            ad.log_stuck(self.conn, SAMPLE_CATALOG, "stuck on transition")
+        with patch("spaced_dsa.llm.requests.post", return_value=mock_resp) as mock_post:
+            llm.log_stuck(self.conn, SAMPLE_CATALOG, "stuck on transition")
             self.assertEqual(mock_post.call_count, 1)
-            # Second identical call should hit SQLite llm_cache without calling requests.post again
-            ad.log_stuck(self.conn, SAMPLE_CATALOG, "stuck on transition")
+            llm.log_stuck(self.conn, SAMPLE_CATALOG, "stuck on transition")
             self.assertEqual(mock_post.call_count, 1)
 
         dp = self.conn.execute("SELECT stability FROM concepts WHERE name = 'Dynamic Programming'").fetchone()
         self.assertEqual(dp["stability"], 2.5)
         note = self.conn.execute("SELECT note FROM daily_slate WHERE date = ? AND slug = 'coin-change'", (today,)).fetchone()["note"]
         self.assertEqual(note, "stuck on transition")
+
+    def test_concept_normalization_deduplicates_aliases(self):
+        raw = ["Trees", "Tree", "Tries", "1-D DP", "2-D DP", "Arrays & Hashing"]
+        self.assertEqual(cat_mod.normalize_concepts(raw), ["Tree", "Trie", "Dynamic Programming", "Array"])
+
+    def test_prerequisite_readiness_penalizes_advanced_without_foundation(self):
+        need_map = {"Topological Sort": 1.0, "Graph": 1.0, "BFS": 1.0}
+        topo_prob = {"order": 5, "slug": "course-schedule", "difficulty": "Medium", "concepts": ["Topological Sort"]}
+        base_prob = {"order": 5, "slug": "number-of-islands", "difficulty": "Medium", "concepts": ["Graph", "BFS"]}
+
+        unready = scheduler.score_problem(topo_prob, need_map, retr_map={"Graph": 0.0, "BFS": 0.0, "DFS": 0.0})
+        foundation = scheduler.score_problem(base_prob, need_map, retr_map={"Graph": 0.0, "BFS": 0.0})
+        self.assertGreater(foundation, unready)
+
+        ready = scheduler.score_problem(topo_prob, need_map, retr_map={"Graph": 0.9, "BFS": 0.9, "DFS": 0.9})
+        self.assertGreater(ready, unready)
+
+    def test_backfill_marks_historical_solves_and_excludes_from_daily(self):
+        with patch.object(leetcode, "fetch_all_solved_slugs", return_value=["two-sum", "3sum", "coin-change"]):
+            leetcode.backfill_leetcode(self.conn, SAMPLE_CATALOG)
+
+        solved = {r["slug"] for r in self.conn.execute("SELECT slug FROM solved").fetchall()}
+        self.assertTrue({"two-sum", "3sum", "coin-change"}.issubset(solved))
+
+        dp_last = self.conn.execute("SELECT last_practiced FROM concepts WHERE name = 'Dynamic Programming'").fetchone()["last_practiced"]
+        self.assertGreater(dp_last, 0)
+
+        with patch("spaced_dsa.notifier.send_whatsapp"):
+            scheduler.generate_daily_slate(self.conn, SAMPLE_CATALOG, dry_run=False)
+        today = dt.date.today().isoformat()
+        slate_slugs = {r["slug"] for r in self.conn.execute("SELECT slug FROM daily_slate WHERE date = ?", (today,)).fetchall()}
+        self.assertTrue(slate_slugs.isdisjoint({"two-sum", "3sum", "coin-change"}))
 
 
 if __name__ == "__main__":
