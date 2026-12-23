@@ -382,6 +382,44 @@ class TestSpacedDSADaemon(unittest.TestCase):
         row = self.conn.execute("SELECT last_rating FROM solved WHERE slug = 'coin-change'").fetchone()
         self.assertEqual(row["last_rating"], 4)
 
+    def test_telegram_inline_buttons_and_callback_polling(self):
+        from spaced_dsa import notifier
+
+        now = time.time()
+        self.conn.execute("INSERT INTO solved (slug, solved_at, last_rating) VALUES ('two-sum', ?, 1)", (now - 50,))
+        self.conn.execute("INSERT INTO solved (slug, solved_at, last_rating) VALUES ('coin-change', ?, 1)", (now,))
+        self.conn.commit()
+
+        os.environ["TELEGRAM_BOT_TOKEN"] = "123:ABC"
+        os.environ["TELEGRAM_CHAT_ID"] = "99999"
+        try:
+            mock_send = MagicMock(status_code=200)
+            with patch("spaced_dsa.notifier.requests.post", return_value=mock_send) as mock_post:
+                ok = notifier.send_telegram_feedback("two-sum", "Two Sum", dry_run=False)
+                self.assertTrue(ok)
+                payload = mock_post.call_args.kwargs["json"]
+                kb = payload["reply_markup"]["inline_keyboard"]
+                self.assertEqual(len(kb), 5)
+                self.assertEqual(kb[2][0]["callback_data"], "rate:two-sum:3")
+
+            mock_get = MagicMock(status_code=200)
+            mock_get.json.return_value = {
+                "result": [{"update_id": 42, "callback_query": {"id": "cb1", "data": "rate:two-sum:3"}}]
+            }
+            with patch("spaced_dsa.leetcode.requests.get", return_value=mock_get), \
+                 patch("spaced_dsa.leetcode.requests.post", return_value=MagicMock(status_code=200)):
+                leetcode.poll_telegram_callbacks(self.conn, SAMPLE_CATALOG, dry_run=False)
+
+            ts_rating = self.conn.execute("SELECT last_rating FROM solved WHERE slug = 'two-sum'").fetchone()["last_rating"]
+            cc_rating = self.conn.execute("SELECT last_rating FROM solved WHERE slug = 'coin-change'").fetchone()["last_rating"]
+            offset = self.conn.execute("SELECT value FROM meta WHERE key = 'telegram_update_offset'").fetchone()["value"]
+            self.assertEqual(ts_rating, 3)
+            self.assertEqual(cc_rating, 1)
+            self.assertEqual(offset, "43")
+        finally:
+            os.environ.pop("TELEGRAM_BOT_TOKEN", None)
+            os.environ.pop("TELEGRAM_CHAT_ID", None)
+
 
 if __name__ == "__main__":
     unittest.main()

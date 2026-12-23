@@ -151,6 +151,8 @@ def sync_leetcode(conn, catalog, dry_run: bool = False):
         base_url = os.getenv("FEEDBACK_BASE_URL", "").strip().rstrip("/")
         labels = ["Effortless", "Minor Debug", "Struggled Solo", "Needed Hint", "Looked at Solution"]
         for p in newly_solved:
+            if notifier.send_telegram_feedback(p["slug"], p["title"], dry_run=dry_run):
+                continue
             if base_url:
                 opts = "\n".join(f"{i}. {labels[i-1]} — {base_url}/rate?s={p['slug']}&r={i}" for i in range(1, 6))
                 msg = f"*{p['title']}* — How did it go?\n\n{opts}"
@@ -164,7 +166,56 @@ def sync_leetcode(conn, catalog, dry_run: bool = False):
                     (msg_sid, p["slug"], time.time()),
                 )
         conn.commit()
+    poll_telegram_callbacks(conn, catalog, dry_run=dry_run)
     poll_twilio_replies(conn, catalog, dry_run=dry_run)
+
+
+def poll_telegram_callbacks(conn, catalog, dry_run: bool = False):
+    """Poll Telegram getUpdates for clickable inline-button ratings (rate:<slug>:<1-5>)."""
+    if dry_run:
+        return
+    bot_token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    if not bot_token:
+        return
+    row = conn.execute("SELECT value FROM meta WHERE key = 'telegram_update_offset'").fetchone()
+    offset = int(row["value"]) if row and row["value"] else 0
+    try:
+        resp = requests.get(
+            f"https://api.telegram.org/bot{bot_token}/getUpdates",
+            params={"offset": offset, "timeout": 1},
+            timeout=10,
+        )
+        if resp.status_code >= 300:
+            return
+        updates = resp.json().get("result", [])
+    except Exception:
+        return
+
+    max_id = offset - 1
+    for upd in updates:
+        uid = upd.get("update_id", 0)
+        if uid > max_id:
+            max_id = uid
+        cb = upd.get("callback_query")
+        if not cb:
+            continue
+        data = cb.get("data", "")
+        if data.startswith("rate:"):
+            parts = data.split(":", 2)
+            if len(parts) == 3 and parts[2] in ("1", "2", "3", "4", "5"):
+                slug, rating = parts[1], int(parts[2])
+                scheduler.rate_problem(conn, catalog, slug, rating)
+                try:
+                    requests.post(
+                        f"https://api.telegram.org/bot{bot_token}/answerCallbackQuery",
+                        json={"callback_query_id": cb["id"], "text": f"Saved {rating}/5 for {slug}!"},
+                        timeout=5,
+                    )
+                except Exception:
+                    pass
+    if updates:
+        conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('telegram_update_offset', ?)", (str(max_id + 1),))
+        conn.commit()
 
 
 def poll_twilio_replies(conn, catalog, dry_run: bool = False):

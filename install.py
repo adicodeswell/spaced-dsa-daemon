@@ -160,33 +160,58 @@ def main():
         error_msg="Groq API key cannot be empty.",
     )
 
-    print("\n4) Twilio WhatsApp Credentials (Required — for daily slates & reminders)")
-    print("   How to get Account SID & Auth Token:")
-    print("     1. Sign up / log in at https://console.twilio.com")
-    print("     2. If you see 'Select an account', click 'My first Twilio account'.")
-    print("     3. On the Home dashboard under 'Account Info', copy 'Account SID' (starts with AC).")
-    twilio_sid = prompt_required(
-        "   Twilio Account SID (AC...): ",
-        validator=lambda v: v.startswith("AC") and len(v) >= 10,
-        error_msg="Twilio Account SID must start with 'AC'.",
+    print("\n4) Notification Channel (Required)")
+    print("   Choose how you want to receive daily problems & feedback prompts:")
+    print("     [1] Telegram Bot (Recommended — Simpler, free forever, native clickable 1-5 buttons)")
+    print("     [2] WhatsApp via Twilio (More setup: requires Twilio account, 72h sandbox code, text replies)")
+    choice = prompt_required(
+        "   Enter 1 for Telegram or 2 for Twilio WhatsApp [1]: ",
+        validator=lambda v: v in ("1", "2"),
+        error_msg="Enter 1 (Telegram) or 2 (Twilio WhatsApp).",
     )
 
-    print("     4. Right below Account SID on 'Account Info', click 'Show' and copy 'Auth Token'.")
-    twilio_token = prompt_required(
-        "   Twilio Auth Token: ",
-        error_msg="Twilio Auth Token cannot be empty.",
-    )
+    tg_token = ""
+    tg_chat_id = ""
+    twilio_sid = ""
+    twilio_token = ""
+    twilio_from = ""
+    user_to = ""
 
-    print("\n   How to activate the WhatsApp Sandbox:")
-    print("     5. In Twilio Console, open Develop -> Messaging -> Try it out -> Send a WhatsApp message.")
-    print("     6. From WhatsApp on your phone, scan the QR code or send 'join <code-words>' to +14155238886.")
-    twilio_from = input("   Twilio WhatsApp Sandbox From [whatsapp:+14155238886]: ").strip() or "whatsapp:+14155238886"
-    user_to = normalize_whatsapp_number(
-        prompt_required(
-            "   Your WhatsApp number with country code (e.g. +919821709422): ",
-            error_msg="Enter your WhatsApp number including country code.",
+    if choice == "1":
+        print("\n   How to set up your Telegram Bot (~60 seconds):")
+        print("     1. Open Telegram, message @BotFather, send /newbot, and copy the Bot Token.")
+        tg_token = prompt_required("   Telegram Bot Token: ", error_msg="Bot Token cannot be empty.")
+        print("     2. Open your new bot in Telegram and tap 'Start' (send /start).")
+        print("     3. Message @userinfobot on Telegram to get your numeric Chat ID.")
+        tg_chat_id = prompt_required(
+            "   Telegram Chat ID: ",
+            validator=lambda v: v.lstrip("-").isdigit(),
+            error_msg="Chat ID must be numeric (e.g. 123456789).",
         )
-    )
+    else:
+        print("\n   Note: WhatsApp requires Twilio, which is more involved (sandbox expires every 72h).")
+        print("   How to get Twilio Account SID & Auth Token:")
+        print("     1. Sign up / log in at https://console.twilio.com")
+        print("     2. If you see 'Select an account', click 'My first Twilio account'.")
+        print("     3. On the Home dashboard under 'Account Info', copy 'Account SID' (starts with AC).")
+        twilio_sid = prompt_required(
+            "   Twilio Account SID (AC...): ",
+            validator=lambda v: v.startswith("AC") and len(v) >= 10,
+            error_msg="Twilio Account SID must start with 'AC'.",
+        )
+        print("     4. Right below Account SID on 'Account Info', click 'Show' and copy 'Auth Token'.")
+        twilio_token = prompt_required("   Twilio Auth Token: ", error_msg="Twilio Auth Token cannot be empty.")
+        print("     5. Open Develop -> Messaging -> Try it out -> Send a WhatsApp message,")
+        print("        and scan the QR code or send 'join <code-words>' to +14155238886.")
+        twilio_from = normalize_whatsapp_number(
+            input("   Twilio WhatsApp Sandbox From [whatsapp:+14155238886]: ").strip() or "whatsapp:+14155238886"
+        )
+        user_to = normalize_whatsapp_number(
+            prompt_required(
+                "   Your WhatsApp number with country code (e.g. +919821709422): ",
+                error_msg="Enter your WhatsApp number including country code.",
+            )
+        )
 
     write_env_file(
         {
@@ -194,9 +219,11 @@ def main():
             "LEETCODE_SESSION": session,
             "GROQ_API_KEY": groq_key,
             "GROQ_MODEL": "llama-3.3-70b-versatile",
+            "TELEGRAM_BOT_TOKEN": tg_token,
+            "TELEGRAM_CHAT_ID": tg_chat_id,
             "TWILIO_ACCOUNT_SID": twilio_sid,
             "TWILIO_AUTH_TOKEN": twilio_token,
-            "TWILIO_WHATSAPP_FROM": normalize_whatsapp_number(twilio_from),
+            "TWILIO_WHATSAPP_FROM": twilio_from,
             "USER_WHATSAPP_TO": user_to,
         }
     )

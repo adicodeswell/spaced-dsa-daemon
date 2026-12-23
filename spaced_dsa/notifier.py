@@ -50,6 +50,39 @@ def _send_telegram(body: str) -> bool:
         return False
 
 
+def send_telegram_feedback(slug: str, title: str, dry_run: bool = False) -> bool:
+    """Send a Telegram message with 5 native clickable inline buttons (rate:<slug>:<1-5>)."""
+    bot_token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    if not (bot_token and chat_id):
+        return False
+    labels = ["1. Effortless", "2. Minor Debug", "3. Struggled Solo", "4. Needed Hint", "5. Looked at Solution"]
+    keyboard = [[{"text": lbl, "callback_data": f"rate:{slug}:{i}"}] for i, lbl in enumerate(labels, 1)]
+    text = f"*{title}* — How did it go?"
+    if dry_run:
+        print(f"\n--- Telegram Inline Feedback Preview ---\n{text}\nButtons: {labels}\n----------------------------------------")
+        return True
+    try:
+        resp = requests.post(
+            f"https://api.telegram.org/bot{bot_token}/sendMessage",
+            json={
+                "chat_id": chat_id,
+                "text": text,
+                "parse_mode": "Markdown",
+                "reply_markup": {"inline_keyboard": keyboard},
+            },
+            timeout=15,
+        )
+        if resp.status_code < 300:
+            print("Telegram inline feedback sent.")
+            return True
+        print(f"Telegram feedback failed ({resp.status_code}): {resp.text}")
+        return False
+    except Exception as e:
+        print(f"Telegram feedback error: {e}")
+        return False
+
+
 def _send_ntfy(body: str) -> bool:
     topic = os.getenv("NTFY_TOPIC", "").strip()
     if not topic:
@@ -76,10 +109,15 @@ def _send_local_fallback(body: str):
 
 def send_whatsapp(body: str, dry_run: bool = False) -> str | None:
     if dry_run:
-        print("\n--- WhatsApp Message Preview ---")
+        print("\n--- Message Preview ---")
         print(body)
-        print("--------------------------------")
+        print("-----------------------")
         return None
+
+    # Prefer Telegram if configured (free, no credit limits), else Twilio WhatsApp, else ntfy/local
+    if os.getenv("TELEGRAM_BOT_TOKEN", "").strip() and os.getenv("TELEGRAM_CHAT_ID", "").strip():
+        if _send_telegram(body):
+            return None
 
     msg_sid = _send_twilio(body)
     if msg_sid:
