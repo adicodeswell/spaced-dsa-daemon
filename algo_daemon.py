@@ -3,6 +3,7 @@
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import math
 import os
@@ -62,6 +63,11 @@ def get_db():
             key TEXT PRIMARY KEY,
             value TEXT
         );
+        CREATE TABLE IF NOT EXISTS llm_cache (
+            cache_key TEXT PRIMARY KEY,
+            response TEXT,
+            created_at REAL
+        );
         """
     )
     return conn
@@ -80,11 +86,38 @@ def seed_concepts(conn, catalog):
     conn.commit()
 
 
-def call_groq(prompt: str) -> str:
+def build_llm_context(conn, catalog) -> str:
+    """Build a compact state snapshot (recent solves + weak concepts) without full chat history."""
+    by_slug = {p["slug"]: p for p in catalog}
+    recent = conn.execute(
+        "SELECT slug FROM solved ORDER BY solved_at DESC LIMIT 5"
+    ).fetchall()
+    recent_titles = [by_slug[r["slug"]]["title"] if r["slug"] in by_slug else r["slug"] for r in recent]
+
+    now = time.time()
+    rows = conn.execute("SELECT * FROM concepts").fetchall()
+    weak = sorted(
+        ((concept_need(r, now)[0], r["skips"], r["stability"], r["name"]) for r in rows if r["skips"] > 0 or r["last_practiced"] > 0),
+        reverse=True,
+    )[:5]
+    weak_str = ", ".join(f"{name} (skips={skips}, stab={stab:.0f}d)" for _, skips, stab, name in weak) or "none yet"
+    return f"Recent solves: {', '.join(recent_titles) or 'none'}. Priority concepts: {weak_str}."
+
+
+def call_groq(prompt: str, conn=None, ttl_hours: float = 168.0) -> str:
     api_key = os.getenv("GROQ_API_KEY", "").strip()
     if not api_key:
         return ""
     model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+    cache_key = hashlib.sha256(f"{model}:{prompt}".encode("utf-8")).hexdigest()
+
+    if conn is not None:
+        cached = conn.execute(
+            "SELECT response, created_at FROM llm_cache WHERE cache_key = ?", (cache_key,)
+        ).fetchone()
+        if cached and (time.time() - cached["created_at"]) < ttl_hours * 3600:
+            return cached["response"]
+
     try:
         resp = requests.post(
             "https://api.groq.com/openai/v1/chat/completions",
@@ -101,7 +134,14 @@ def call_groq(prompt: str) -> str:
             timeout=15,
         )
         resp.raise_for_status()
-        return resp.json()["choices"][0]["message"]["content"].strip()
+        text = resp.json()["choices"][0]["message"]["content"].strip()
+        if conn is not None and text:
+            conn.execute(
+                "INSERT OR REPLACE INTO llm_cache (cache_key, response, created_at) VALUES (?, ?, ?)",
+                (cache_key, text, time.time()),
+            )
+            conn.commit()
+        return text
     except Exception as e:
         return f"(Groq unavailable: {e})"
 
@@ -353,9 +393,12 @@ def generate_daily_slate(conn, catalog, dry_run: bool = False):
         lines.append(f"\n{i}. *{p['title']}* [{p['difficulty']}] ({slot_type})\n   Topics: {tags}\n   {p['leetcode_url']}")
 
     if missed:
+        ctx = build_llm_context(conn, catalog)
         refresher = call_groq(
-            f"The user keeps skipping these DSA concepts: {', '.join(missed)}. "
-            "Give a 2-sentence ultra-concise pattern reminder to help them start today's problem."
+            f"{ctx}\nSkipped concepts: {', '.join(missed)}. "
+            "Give a 2-sentence ultra-concise pattern reminder to help them start today's problem.",
+            conn=conn,
+            ttl_hours=168.0,
         )
         lines.append(f"\n*Skipped Concepts Alert:* {', '.join(missed)}")
         if refresher:
@@ -377,10 +420,13 @@ def log_stuck(conn, catalog, note: str):
                 conn.execute("UPDATE concepts SET stability = MAX(2.0, stability * 0.5) WHERE name = ?", (c,))
     conn.commit()
 
+    ctx = build_llm_context(conn, catalog)
     advice = call_groq(
-        f"User is stuck on today's DSA problems ({', '.join(r['slug'] for r in slate)}). "
+        f"{ctx}\nUser is stuck on today's DSA problems ({', '.join(r['slug'] for r in slate)}). "
         f"Concepts: {', '.join(concepts)}. Note: '{note}'. "
-        "Give a 3-line hint without spoiling the full code, and name 1 easier prerequisite pattern to review."
+        "Give a 3-line hint without spoiling the full code, and name 1 easier prerequisite pattern to review.",
+        conn=conn,
+        ttl_hours=72.0,
     )
     print(advice or "Logged stuck note and reduced concept stability.")
 
