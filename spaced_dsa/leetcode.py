@@ -146,18 +146,14 @@ def sync_leetcode(conn, catalog, dry_run: bool = False):
     print(f"Synced {len(recent)} recent AC submissions for {username}.")
     if newly_solved:
         titles = ", ".join(p["title"] for p in newly_solved)
-        notifier.send_whatsapp(
-            f"Solved on LeetCode: {titles}\nSkip counters reset for these concepts.",
-            dry_run=dry_run,
-        )
-        lines = [
-            f"Quick feedback for {titles}: how did it go?",
-            "1. Effortless / Instant recall",
-            "2. Solid / Minor edge-case debug",
-            "3. Struggled, solved solo",
-            "4. Needed a small hint",
-            "5. Looked at solution / editorial",
-        ]
+        notifier.send_whatsapp(f"Solved: {titles}", dry_run=dry_run)
+
+        base_url = os.getenv("FEEDBACK_BASE_URL", "").strip().rstrip("/")
+        labels = ["Effortless", "Debugged", "Struggled", "Hint", "Solution"]
         for p in newly_solved:
-            lines.append(f"\nLog with: python3 algo_daemon.py --rate {p['slug']} <1-5>")
-        notifier.send_whatsapp("\n".join(lines), dry_run=dry_run)
+            if base_url:
+                links = " | ".join(f"{i}. {labels[i-1]}: {base_url}/rate?s={p['slug']}&r={i}" for i in range(1, 6))
+                msg = f"How was *{p['title']}*? Tap one:\n{links}"
+            else:
+                msg = f"How was *{p['title']}*?\n1. Effortless  2. Debugged  3. Struggled  4. Hint  5. Solution"
+            notifier.send_whatsapp(msg, dry_run=dry_run)

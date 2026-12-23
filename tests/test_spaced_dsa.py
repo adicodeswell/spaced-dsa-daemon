@@ -159,7 +159,7 @@ class TestSpacedDSADaemon(unittest.TestCase):
         self.assertEqual(mock_wa.call_count, 2)
         feedback_msg = mock_wa.call_args_list[1].args[0]
         self.assertIn("3Sum", feedback_msg)
-        self.assertIn("--rate 3sum", feedback_msg)
+        self.assertIn("1. Effortless", feedback_msg)
 
     def test_post_solve_rating_adjusts_stability_and_prioritizes_revision(self):
         now = time.time()
@@ -281,6 +281,31 @@ class TestSpacedDSADaemon(unittest.TestCase):
         with patch("builtins.input", side_effect=["", "bad_sid", "AC1234567890"]):
             sid = inst.prompt_required("SID: ", validator=lambda v: v.startswith("AC") and len(v) >= 10)
             self.assertEqual(sid, "AC1234567890")
+
+    def test_feedback_http_server_rate_and_webhook(self):
+        import threading
+        import urllib.request
+        from http.server import HTTPServer
+        from spaced_dsa import server
+
+        now = time.time()
+        self.conn.execute("INSERT INTO solved (slug, solved_at) VALUES ('coin-change', ?)", (now,))
+        self.conn.execute("UPDATE concepts SET stability = 10.0 WHERE name = 'Dynamic Programming'")
+        self.conn.commit()
+
+        srv = HTTPServer(("127.0.0.1", 0), server.make_handler(SAMPLE_CATALOG))
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/rate?s=coin-change&r=5") as r:
+                self.assertEqual(r.status, 200)
+                self.assertIn(b"Recorded rating 5/5", r.read())
+            dp = self.conn.execute("SELECT stability FROM concepts WHERE name = 'Dynamic Programming'").fetchone()
+            self.assertAlmostEqual(dp["stability"], 4.5, places=1)
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":
