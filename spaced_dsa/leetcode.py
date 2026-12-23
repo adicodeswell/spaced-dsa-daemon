@@ -145,11 +145,19 @@ def sync_leetcode(conn, catalog, dry_run: bool = False):
     conn.commit()
     print(f"Synced {len(recent)} recent AC submissions for {username}.")
     if newly_solved_today:
+        titles = ", ".join(p["title"] for p in newly_solved_today)
+        notifier.send_whatsapp(
+            f"Solved on LeetCode: {titles}\nSkip counters reset for these concepts.",
+            dry_run=dry_run,
+        )
         lines = [
-            f"Solved on LeetCode: {', '.join(p['title'] for p in newly_solved_today)}",
-            "How did it feel? Reply 1-5 to calibrate pacing:",
-            "1=Effortless | 2=Minor Debug | 3=Struggled (Solo) | 4=Needed Hint | 5=Looked at Solution",
+            f"Quick feedback for {titles}: how did it go?",
+            "1. Effortless / Instant recall",
+            "2. Solid / Minor edge-case debug",
+            "3. Struggled, solved solo",
+            "4. Needed a small hint",
+            "5. Looked at solution / editorial",
         ]
         for p in newly_solved_today:
-            lines.append(f"Run: python3 algo_daemon.py --rate {p['slug']} <1-5>")
+            lines.append(f"\nLog with: python3 algo_daemon.py --rate {p['slug']} <1-5>")
         notifier.send_whatsapp("\n".join(lines), dry_run=dry_run)

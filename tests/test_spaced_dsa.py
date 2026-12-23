@@ -148,7 +148,7 @@ class TestSpacedDSADaemon(unittest.TestCase):
         self.assertEqual(graph["stability"], 7.0)
         slate_status = self.conn.execute("SELECT status FROM daily_slate WHERE date = ? AND slug = 'course-schedule'", (today,)).fetchone()["status"]
         self.assertEqual(slate_status, "solved")
-        mock_wa.assert_called_once()
+        self.assertEqual(mock_wa.call_count, 2)
 
     def test_post_solve_rating_adjusts_stability_and_prioritizes_revision(self):
         now = time.time()
