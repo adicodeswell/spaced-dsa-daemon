@@ -404,11 +404,13 @@ class TestSpacedDSADaemon(unittest.TestCase):
 
             mock_get = MagicMock(status_code=200)
             mock_get.json.return_value = {
-                "result": [{"update_id": 42, "callback_query": {"id": "cb1", "data": "rate:two-sum:3"}}]
+                "result": [{"update_id": 42, "callback_query": {"id": "cb1", "data": "rate:two-sum:3", "message": {"chat": {"id": 99999}, "message_id": 7}}}]
             }
             with patch("spaced_dsa.leetcode.requests.get", return_value=mock_get), \
-                 patch("spaced_dsa.leetcode.requests.post", return_value=MagicMock(status_code=200)):
+                 patch("spaced_dsa.leetcode.requests.post", return_value=MagicMock(status_code=200)) as mock_cb_post:
                 leetcode.poll_telegram_callbacks(self.conn, SAMPLE_CATALOG, dry_run=False)
+                urls = [c.args[0] for c in mock_cb_post.call_args_list]
+                self.assertTrue(any(u.endswith("/sendMessage") for u in urls))
 
             ts_rating = self.conn.execute("SELECT last_rating FROM solved WHERE slug = 'two-sum'").fetchone()["last_rating"]
             cc_rating = self.conn.execute("SELECT last_rating FROM solved WHERE slug = 'coin-change'").fetchone()["last_rating"]

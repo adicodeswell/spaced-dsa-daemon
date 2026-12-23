@@ -1,10 +1,12 @@
 """Lightweight HTTP server for 1-tap feedback links and Twilio WhatsApp webhooks."""
 
 import os
+import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from spaced_dsa import catalog, config, db, scheduler
+from spaced_dsa import catalog, config, db, leetcode, scheduler
 
 
 def make_handler(probs):
@@ -73,9 +75,21 @@ def make_handler(probs):
     return FeedbackHandler
 
 
+def _telegram_poll_loop(probs):
+    while True:
+        try:
+            conn = db.get_db()
+            leetcode.poll_telegram_callbacks(conn, probs, dry_run=False)
+            conn.close()
+        except Exception:
+            pass
+        time.sleep(2)
+
+
 def run_server(port: int | None = None):
     config.load_env()
     probs = catalog.load_catalog()
+    threading.Thread(target=_telegram_poll_loop, args=(probs,), daemon=True).start()
     listen_port = port or int(os.getenv("FEEDBACK_PORT", "8765"))
     srv = HTTPServer(("0.0.0.0", listen_port), make_handler(probs))
     print(f"SpacedDSA feedback server listening on http://0.0.0.0:{listen_port}")

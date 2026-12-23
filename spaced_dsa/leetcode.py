@@ -205,12 +205,27 @@ def poll_telegram_callbacks(conn, catalog, dry_run: bool = False):
             if len(parts) == 3 and parts[2] in ("1", "2", "3", "4", "5"):
                 slug, rating = parts[1], int(parts[2])
                 scheduler.rate_problem(conn, catalog, slug, rating)
+                labels = {1: "Effortless", 2: "Minor Debug", 3: "Struggled Solo", 4: "Needed Hint", 5: "Looked at Solution"}
+                chat_id = (cb.get("message") or {}).get("chat", {}).get("id") or os.getenv("TELEGRAM_CHAT_ID", "").strip()
+                msg_id = (cb.get("message") or {}).get("message_id")
                 try:
                     requests.post(
                         f"https://api.telegram.org/bot{bot_token}/answerCallbackQuery",
-                        json={"callback_query_id": cb["id"], "text": f"Saved {rating}/5 for {slug}!"},
+                        json={"callback_query_id": cb["id"], "text": f"Saved {rating}/5 ({labels[rating]})!"},
                         timeout=5,
                     )
+                    if chat_id and msg_id:
+                        requests.post(
+                            f"https://api.telegram.org/bot{bot_token}/editMessageReplyMarkup",
+                            json={"chat_id": chat_id, "message_id": msg_id, "reply_markup": {"inline_keyboard": []}},
+                            timeout=5,
+                        )
+                    if chat_id:
+                        requests.post(
+                            f"https://api.telegram.org/bot{bot_token}/sendMessage",
+                            json={"chat_id": chat_id, "text": f"Saved *{rating}/5 ({labels[rating]})* for `{slug}`.", "parse_mode": "Markdown"},
+                            timeout=5,
+                        )
                 except Exception:
                     pass
     if updates:
