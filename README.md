@@ -4,22 +4,48 @@ A lightweight, single-script Python daemon that syncs your LeetCode submission h
 
 ## Architecture
 
+SpacedDSA separates **deterministic scheduling** (SQLite + FSRS/avoidance math) from **on-demand LLM coaching** (Groq) and **mobile delivery** (Twilio WhatsApp):
+
 ```
-LeetCode GraphQL API ──▶ Poller (--sync) ──▶ SQLite (state.db)
-                                                    │
-problems.json (713) ──────────────────────▶ FSRS + Avoidance Engine (--daily)
-                                                    │
-                                      ┌─────────────┴─────────────┐
-                                      ▼                           ▼
-                              Groq LLM API                 Twilio WhatsApp API
-                         (refresher / --stuck)          (daily slate & solve alerts)
+┌───────────────────────────┐      ┌──────────────────────────────────┐
+│ OS Schedulers             │      │ External APIs                    │
+│ • --daily  (05:00 AM)     │      │ • LeetCode GraphQL (public AC)   │
+│ • --remind (12 PM, 8 PM)  │      │ • Groq Chat Completions (LLM)    │
+│ • --sync   (every 5 min)  │      │ • Twilio WhatsApp REST API       │
+└─────────────┬─────────────┘      └───────────────▲──────────────────┘
+              │                                    │
+              ▼                                    │
+┌──────────────────────────────────────────────────┴──────────────────┐
+│ algo_daemon.py                                                      │
+│  1. Poller (--sync)       ──▶ Queries LeetCode AC, updates state.db │
+│  2. Engine (--daily)      ──▶ Rolls over skips, scores FSRS + need  │
+│  3. Reminder (--remind)   ──▶ Checks today's slate, nudges if 0/3   │
+│  4. Coach (--stuck / skip)──▶ build_llm_context() + llm_cache       │
+└─────────────────────────────┬───────────────────────────────────────┘
+                              │
+                              ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│ Local Storage                                                       │
+│ • problems.json  (713 problems: slug, difficulty, order, concepts)  │
+│ • state.db (SQLite)                                                 │
+│   ├─ concepts    (name, stability, last_practiced, skips)           │
+│   ├─ solved      (slug, solved_at, source)                          │
+│   ├─ daily_slate (date, slug, slot_type, status, note)              │
+│   ├─ meta        (last_solved_slug for progressive follow-ups)      │
+│   └─ llm_cache   (sha256 cache_key, response, created_at)           │
+└─────────────────────────────────────────────────────────────────────┘
 ```
 
-### Repository Structure
-- `algo_daemon.py` — Core CLI & scheduling engine (`--daily`, `--sync`, `--stuck`, `--stats`).
-- `problems.json` — Curated catalog of 713 LeetCode problems (`115 Easy`, `458 Medium`, `140 Hard`) with curriculum order and topic tags.
-- `state.db` — Auto-created SQLite database storing `concepts`, `solved`, `daily_slate`, and `meta`.
-- `.env` / `.env.example` — Environment configuration for LeetCode, Groq, and Twilio WhatsApp.
+### Data Flow
+1. **Daily Slate (`05:00 AM`)**: Rolls over any `pending` items from previous days as `skipped` (`skips += 1`), computes `need` for every concept, deterministically selects 3 problems, and calls Groq (with `llm_cache` + compact `build_llm_context()` snapshot) only if skipped concepts need a 2-sentence refresher. Sends the slate to WhatsApp.
+2. **Submission Sync (`every 5 min`)**: Queries LeetCode's `recentAcSubmissionList`, records new solves, grows `stability` (`× 1.8`, capped at `180d`), resets `skips = 0`, updates `last_solved_slug`, and sends a WhatsApp solve confirmation.
+3. **Conditional Reminders (`12:00 PM` & `08:00 PM`)**: Syncs LeetCode first; if `0` problems from today's slate are `solved`, sends a WhatsApp nudge. Silent if at least 1 problem is solved.
+4. **Stuck Diagnosis (`--stuck "..."`)**: Halves `stability` for today's concepts, logs your note, and queries Groq (cached 72h) for a 3-line hint and prerequisite pattern.
+
+### System Dependencies
+- **Runtime**: Python 3.10+, `requests`, standard-library `sqlite3` / `hashlib` / `math`.
+- **Schedulers**: `systemd --user` (Linux), `launchd` (macOS), or Task Scheduler `schtasks` (Windows).
+- **Network APIs**: LeetCode GraphQL (`leetcode.com/graphql`), Groq (`api.groq.com`), Twilio (`api.twilio.com`).
 
 ## Scheduling Algorithm
 
