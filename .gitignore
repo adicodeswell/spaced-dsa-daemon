@@ -1,4 +1,5 @@
 .env
 state.db
+notifications.log
 __pycache__/
 *.pyc

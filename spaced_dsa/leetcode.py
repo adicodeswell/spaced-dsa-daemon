@@ -149,11 +149,12 @@ def sync_leetcode(conn, catalog, dry_run: bool = False):
         notifier.send_whatsapp(f"Solved: {titles}", dry_run=dry_run)
 
         base_url = os.getenv("FEEDBACK_BASE_URL", "").strip().rstrip("/")
-        labels = ["Effortless", "Debugged", "Struggled", "Hint", "Solution"]
+        labels = ["Effortless", "Minor Debug", "Struggled Solo", "Needed Hint", "Looked at Solution"]
         for p in newly_solved:
             if base_url:
-                links = " | ".join(f"{i}. {labels[i-1]}: {base_url}/rate?s={p['slug']}&r={i}" for i in range(1, 6))
-                msg = f"How was *{p['title']}*? Tap one:\n{links}"
+                opts = "\n".join(f"{i}. {labels[i-1]} — {base_url}/rate?s={p['slug']}&r={i}" for i in range(1, 6))
+                msg = f"*{p['title']}* — How did it go?\n\n{opts}"
             else:
-                msg = f"How was *{p['title']}*?\n1. Effortless  2. Debugged  3. Struggled  4. Hint  5. Solution"
+                opts = "\n".join(f"{i}. {labels[i-1]}" for i in range(1, 6))
+                msg = f"*{p['title']}* — How did it go?\n\n{opts}\n\nReply with *1–5*."
             notifier.send_whatsapp(msg, dry_run=dry_run)

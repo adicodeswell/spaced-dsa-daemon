@@ -307,6 +307,28 @@ class TestSpacedDSADaemon(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_notifier_falls_back_when_twilio_fails(self):
+        from spaced_dsa import notifier
+
+        with patch.object(notifier, "_send_twilio", return_value=False), \
+             patch.object(notifier, "_send_telegram", return_value=True) as mock_tg:
+            notifier.send_whatsapp("Fallback test", dry_run=False)
+            mock_tg.assert_called_once_with("Fallback test")
+
+        orig_base = config.BASE_DIR
+        config.BASE_DIR = Path(self.tmp.name)
+        try:
+            with patch.object(notifier, "_send_twilio", return_value=False), \
+                 patch.object(notifier, "_send_telegram", return_value=False), \
+                 patch.object(notifier, "_send_ntfy", return_value=False), \
+                 patch("spaced_dsa.notifier.shutil.which", return_value=None):
+                notifier.send_whatsapp("Local log test", dry_run=False)
+            log_file = Path(self.tmp.name) / "notifications.log"
+            self.assertTrue(log_file.exists())
+            self.assertIn("Local log test", log_file.read_text(encoding="utf-8"))
+        finally:
+            config.BASE_DIR = orig_base
+
 
 if __name__ == "__main__":
     unittest.main()
