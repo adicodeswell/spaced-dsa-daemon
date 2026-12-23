@@ -104,7 +104,7 @@ def sync_leetcode(conn, catalog, dry_run: bool = False):
     by_slug = {p["slug"]: p for p in catalog}
     recent = fetch_leetcode_recent_ac(username)
     today = dt.date.today().isoformat()
-    newly_solved_today = []
+    newly_solved = []
 
     for sub in recent:
         slug = sub["titleSlug"]
@@ -116,6 +116,7 @@ def sync_leetcode(conn, catalog, dry_run: bool = False):
                 "INSERT INTO solved (slug, solved_at, source) VALUES (?, ?, 'leetcode')",
                 (slug, ts),
             )
+            newly_solved.append(by_slug.get(slug, {"title": sub["title"], "slug": slug}))
             if slug in by_slug:
                 for c in by_slug[slug]["concepts"]:
                     row = conn.execute(
@@ -140,12 +141,11 @@ def sync_leetcode(conn, catalog, dry_run: bool = False):
                 "UPDATE daily_slate SET status = 'solved' WHERE date = ? AND slug = ?",
                 (today, slug),
             )
-            newly_solved_today.append(by_slug.get(slug, {"title": sub["title"], "slug": slug}))
 
     conn.commit()
     print(f"Synced {len(recent)} recent AC submissions for {username}.")
-    if newly_solved_today:
-        titles = ", ".join(p["title"] for p in newly_solved_today)
+    if newly_solved:
+        titles = ", ".join(p["title"] for p in newly_solved)
         notifier.send_whatsapp(
             f"Solved on LeetCode: {titles}\nSkip counters reset for these concepts.",
             dry_run=dry_run,
@@ -158,6 +158,6 @@ def sync_leetcode(conn, catalog, dry_run: bool = False):
             "4. Needed a small hint",
             "5. Looked at solution / editorial",
         ]
-        for p in newly_solved_today:
+        for p in newly_solved:
             lines.append(f"\nLog with: python3 algo_daemon.py --rate {p['slug']} <1-5>")
         notifier.send_whatsapp("\n".join(lines), dry_run=dry_run)

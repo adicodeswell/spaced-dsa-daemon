@@ -150,6 +150,17 @@ class TestSpacedDSADaemon(unittest.TestCase):
         self.assertEqual(slate_status, "solved")
         self.assertEqual(mock_wa.call_count, 2)
 
+    def test_sync_prompts_feedback_for_non_slate_solved_problems(self):
+        # Solving a problem NOT on today's daily slate still triggers solve + feedback prompt
+        fake_ac = [{"title": "3Sum", "titleSlug": "3sum", "timestamp": str(int(time.time()))}]
+        with patch.object(leetcode, "fetch_leetcode_recent_ac", return_value=fake_ac), patch("spaced_dsa.notifier.send_whatsapp") as mock_wa:
+            leetcode.sync_leetcode(self.conn, SAMPLE_CATALOG, dry_run=False)
+
+        self.assertEqual(mock_wa.call_count, 2)
+        feedback_msg = mock_wa.call_args_list[1].args[0]
+        self.assertIn("3Sum", feedback_msg)
+        self.assertIn("--rate 3sum", feedback_msg)
+
     def test_post_solve_rating_adjusts_stability_and_prioritizes_revision(self):
         now = time.time()
         self.conn.execute("UPDATE concepts SET stability = 10.0, last_practiced = ? WHERE name = 'Dynamic Programming'", (now - 10 * 86400,))
