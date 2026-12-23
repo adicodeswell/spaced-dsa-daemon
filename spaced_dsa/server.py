@@ -43,13 +43,24 @@ def make_handler(probs):
             body = self.rfile.read(length).decode("utf-8", errors="replace")
             form = parse_qs(body)
             text = (form.get("ButtonPayload") or form.get("Body") or [""])[0].strip()
-            reply = "Reply 1-5 to rate your last solve."
+            replied_sid = (form.get("OriginalRepliedMessageSid") or [""])[0].strip()
+            reply = "Reply 1-5 to rate your solve."
             if text in ("1", "2", "3", "4", "5"):
                 conn = db.get_db()
-                row = conn.execute("SELECT slug FROM solved ORDER BY solved_at DESC LIMIT 1").fetchone()
-                if row:
-                    scheduler.rate_problem(conn, probs, row["slug"], int(text))
-                    reply = f"Saved {text}/5 for {row['slug']}."
+                target_slug = None
+                if replied_sid:
+                    prompt_row = conn.execute(
+                        "SELECT slug FROM feedback_prompts WHERE message_sid = ?", (replied_sid,)
+                    ).fetchone()
+                    if prompt_row:
+                        target_slug = prompt_row["slug"]
+                if not target_slug:
+                    row = conn.execute("SELECT slug FROM solved ORDER BY solved_at DESC LIMIT 1").fetchone()
+                    if row:
+                        target_slug = row["slug"]
+                if target_slug:
+                    scheduler.rate_problem(conn, probs, target_slug, int(text))
+                    reply = f"Saved {text}/5 for {target_slug}."
                 conn.close()
             self.send_response(200)
             self.send_header("Content-Type", "text/xml; charset=utf-8")

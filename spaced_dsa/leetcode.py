@@ -5,7 +5,7 @@ import os
 import time
 import requests
 
-from spaced_dsa import notifier
+from spaced_dsa import notifier, scheduler
 
 
 def fetch_leetcode_recent_ac(username: str, limit: int = 20):
@@ -157,4 +157,47 @@ def sync_leetcode(conn, catalog, dry_run: bool = False):
             else:
                 opts = "\n".join(f"{i}. {labels[i-1]}" for i in range(1, 6))
                 msg = f"*{p['title']}* — How did it go?\n\n{opts}\n\nReply with *1–5*."
-            notifier.send_whatsapp(msg, dry_run=dry_run)
+            msg_sid = notifier.send_whatsapp(msg, dry_run=dry_run)
+            if isinstance(msg_sid, str) and msg_sid and not dry_run:
+                conn.execute(
+                    "INSERT OR REPLACE INTO feedback_prompts (message_sid, slug, created_at) VALUES (?, ?, ?)",
+                    (msg_sid, p["slug"], time.time()),
+                )
+        conn.commit()
+    poll_twilio_replies(conn, catalog, dry_run=dry_run)
+
+
+def poll_twilio_replies(conn, catalog, dry_run: bool = False):
+    """Poll Twilio inbound WhatsApp messages so 1-5 replies register without a public tunnel."""
+    if dry_run:
+        return
+    sid = os.getenv("TWILIO_ACCOUNT_SID", "").strip()
+    token = os.getenv("TWILIO_AUTH_TOKEN", "").strip()
+    if not (sid and token):
+        return
+    try:
+        resp = requests.get(
+            f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json?PageSize=10",
+            auth=(sid, token),
+            timeout=10,
+        )
+        if resp.status_code >= 300:
+            return
+        msgs = resp.json().get("messages", [])
+    except Exception:
+        return
+
+    seen_row = conn.execute("SELECT value FROM meta WHERE key = 'processed_inbound_sids'").fetchone()
+    seen = set((seen_row["value"].split(",") if seen_row and seen_row["value"] else []))
+    inbound = [m for m in msgs if m.get("direction") == "inbound" and m.get("sid") not in seen]
+    for m in reversed(inbound):
+        body = (m.get("body") or "").strip()
+        seen.add(m["sid"])
+        if body in ("1", "2", "3", "4", "5"):
+            row = conn.execute("SELECT slug FROM solved ORDER BY solved_at DESC LIMIT 1").fetchone()
+            if row:
+                scheduler.rate_problem(conn, catalog, row["slug"], int(body))
+    if inbound:
+        trimmed = ",".join(list(seen)[-50:])
+        conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('processed_inbound_sids', ?)", (trimmed,))
+        conn.commit()

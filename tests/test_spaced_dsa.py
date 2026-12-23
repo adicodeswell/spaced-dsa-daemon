@@ -140,7 +140,7 @@ class TestSpacedDSADaemon(unittest.TestCase):
         self.conn.commit()
 
         fake_ac = [{"title": "Course Schedule", "titleSlug": "course-schedule", "timestamp": str(int(time.time()))}]
-        with patch.object(leetcode, "fetch_leetcode_recent_ac", return_value=fake_ac), patch("spaced_dsa.notifier.send_whatsapp") as mock_wa:
+        with patch.object(leetcode, "fetch_leetcode_recent_ac", return_value=fake_ac), patch("spaced_dsa.notifier.send_whatsapp", return_value="SM_MOCK") as mock_wa:
             leetcode.sync_leetcode(self.conn, SAMPLE_CATALOG, dry_run=False)
 
         graph = self.conn.execute("SELECT skips, stability FROM concepts WHERE name = 'Graph'").fetchone()
@@ -153,7 +153,7 @@ class TestSpacedDSADaemon(unittest.TestCase):
     def test_sync_prompts_feedback_for_non_slate_solved_problems(self):
         # Solving a problem NOT on today's daily slate still triggers solve + feedback prompt
         fake_ac = [{"title": "3Sum", "titleSlug": "3sum", "timestamp": str(int(time.time()))}]
-        with patch.object(leetcode, "fetch_leetcode_recent_ac", return_value=fake_ac), patch("spaced_dsa.notifier.send_whatsapp") as mock_wa:
+        with patch.object(leetcode, "fetch_leetcode_recent_ac", return_value=fake_ac), patch("spaced_dsa.notifier.send_whatsapp", return_value="SM_MOCK") as mock_wa:
             leetcode.sync_leetcode(self.conn, SAMPLE_CATALOG, dry_run=False)
 
         self.assertEqual(mock_wa.call_count, 2)
@@ -328,6 +328,59 @@ class TestSpacedDSADaemon(unittest.TestCase):
             self.assertIn("Local log test", log_file.read_text(encoding="utf-8"))
         finally:
             config.BASE_DIR = orig_base
+
+    def test_webhook_maps_replied_message_sid_to_exact_problem(self):
+        import threading
+        import urllib.request
+        from http.server import HTTPServer
+        from urllib.parse import urlencode
+        from spaced_dsa import server
+
+        now = time.time()
+        self.conn.execute("INSERT INTO solved (slug, solved_at, last_rating) VALUES ('two-sum', ?, 1)", (now - 100,))
+        self.conn.execute("INSERT INTO solved (slug, solved_at, last_rating) VALUES ('coin-change', ?, 1)", (now,))
+        self.conn.execute("INSERT INTO feedback_prompts VALUES ('SM_TWOSUM', 'two-sum', ?)", (now - 100,))
+        self.conn.execute("INSERT INTO feedback_prompts VALUES ('SM_COIN', 'coin-change', ?)", (now,))
+        self.conn.commit()
+
+        srv = HTTPServer(("127.0.0.1", 0), server.make_handler(SAMPLE_CATALOG))
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            payload = urlencode({"Body": "3", "OriginalRepliedMessageSid": "SM_TWOSUM"}).encode("utf-8")
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/twilio-webhook", data=payload, method="POST")
+            with urllib.request.urlopen(req) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertIn(b"Saved 3/5 for two-sum", resp.read())
+            ts_rating = self.conn.execute("SELECT last_rating FROM solved WHERE slug = 'two-sum'").fetchone()["last_rating"]
+            cc_rating = self.conn.execute("SELECT last_rating FROM solved WHERE slug = 'coin-change'").fetchone()["last_rating"]
+            self.assertEqual(ts_rating, 3)
+            self.assertEqual(cc_rating, 1)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_poll_twilio_replies_applies_inbound_rating_once(self):
+        now = time.time()
+        self.conn.execute("INSERT INTO solved (slug, solved_at, last_rating) VALUES ('coin-change', ?, 1)", (now,))
+        self.conn.commit()
+
+        os.environ["TWILIO_ACCOUNT_SID"] = "AC_TEST_12345"
+        os.environ["TWILIO_AUTH_TOKEN"] = "tok_test"
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {
+            "messages": [
+                {"sid": "SM_IN_1", "direction": "inbound", "body": "4"},
+                {"sid": "SM_OUT_1", "direction": "outbound-api", "body": "How was Coin Change?"},
+            ]
+        }
+        with patch("spaced_dsa.leetcode.requests.get", return_value=mock_resp):
+            leetcode.poll_twilio_replies(self.conn, SAMPLE_CATALOG, dry_run=False)
+            leetcode.poll_twilio_replies(self.conn, SAMPLE_CATALOG, dry_run=False)
+
+        row = self.conn.execute("SELECT last_rating FROM solved WHERE slug = 'coin-change'").fetchone()
+        self.assertEqual(row["last_rating"], 4)
 
 
 if __name__ == "__main__":

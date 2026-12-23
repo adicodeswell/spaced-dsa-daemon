@@ -9,24 +9,24 @@ import requests
 from spaced_dsa import config
 
 
-def _send_twilio(body: str) -> bool:
+def _send_twilio(body: str) -> str | None:
     sid = os.getenv("TWILIO_ACCOUNT_SID", "").strip()
     token = os.getenv("TWILIO_AUTH_TOKEN", "").strip()
     from_num = os.getenv("TWILIO_WHATSAPP_FROM", "").strip()
     to_num = os.getenv("USER_WHATSAPP_TO", "").strip()
     if not (sid and token and from_num and to_num):
-        return False
+        return None
     try:
         url = f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json"
         resp = requests.post(url, auth=(sid, token), data={"From": from_num, "To": to_num, "Body": body}, timeout=15)
         if resp.status_code < 300:
             print("WhatsApp message sent.")
-            return True
+            return resp.json().get("sid") or "sent"
         print(f"Twilio failed ({resp.status_code}): {resp.text}")
-        return False
+        return None
     except Exception as e:
         print(f"Twilio error: {e}")
-        return False
+        return None
 
 
 def _send_telegram(body: str) -> bool:
@@ -74,17 +74,19 @@ def _send_local_fallback(body: str):
     print(f"Saved notification to {log_path} (local fallback).")
 
 
-def send_whatsapp(body: str, dry_run: bool = False):
+def send_whatsapp(body: str, dry_run: bool = False) -> str | None:
     if dry_run:
         print("\n--- WhatsApp Message Preview ---")
         print(body)
         print("--------------------------------")
-        return
+        return None
 
-    if _send_twilio(body):
-        return
+    msg_sid = _send_twilio(body)
+    if msg_sid:
+        return msg_sid
     if _send_telegram(body):
-        return
+        return None
     if _send_ntfy(body):
-        return
+        return None
     _send_local_fallback(body)
+    return None

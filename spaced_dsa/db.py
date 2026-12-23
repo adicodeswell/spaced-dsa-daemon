@@ -41,6 +41,11 @@ def get_db(db_path: Path | None = None):
             response TEXT,
             created_at REAL
         );
+        CREATE TABLE IF NOT EXISTS feedback_prompts (
+            message_sid TEXT PRIMARY KEY,
+            slug TEXT,
+            created_at REAL
+        );
         """
     )
     for stmt in (
