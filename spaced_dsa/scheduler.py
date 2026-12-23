@@ -189,13 +189,14 @@ def generate_daily_slate(conn, catalog, dry_run: bool = False):
             chosen.append((f"focus:{forced_concept}", p2))
             chosen_slugs.add(p2["slug"])
 
-    # Dynamic Revision slot: ONLY if a practiced concept's retrievability < DECAY_THRESHOLD
+    # Dynamic Revision slot: decaying concept (R < 0.80) OR struggled solved problem (last_rating >= 4, >= 3d old)
     decaying = [
         (c, retr_map[c])
         for c in retr_map
         if retr_map[c] < config.DECAY_THRESHOLD
         and conn.execute("SELECT last_practiced FROM concepts WHERE name = ?", (c,)).fetchone()["last_practiced"] > 0
     ]
+    rev_picked = False
     if decaying:
         decaying.sort(key=lambda x: x[1])
         weak_concept = decaying[0][0]
@@ -211,6 +212,18 @@ def generate_daily_slate(conn, catalog, dry_run: bool = False):
             if pr["slug"] not in chosen_slugs:
                 chosen.append((f"revise:{weak_concept}", pr))
                 chosen_slugs.add(pr["slug"])
+                rev_picked = True
+
+    if not rev_picked:
+        struggled = conn.execute(
+            "SELECT slug, last_rating, solved_at FROM solved WHERE last_rating >= 4 AND solved_at <= ? ORDER BY last_rating DESC, solved_at ASC",
+            (now - 3 * 86400,),
+        ).fetchall()
+        for sr in struggled:
+            if sr["slug"] in by_slug and sr["slug"] not in chosen_slugs:
+                chosen.append(("revise:struggled", by_slug[sr["slug"]]))
+                chosen_slugs.add(sr["slug"])
+                break
 
     # Fill remaining slots up to 3 with progressive Medium-prioritized problems
     while len(chosen) < 3:

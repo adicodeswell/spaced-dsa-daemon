@@ -672,6 +672,21 @@ class TestSpacedDSADaemon(unittest.TestCase):
         finally:
             os.environ.pop("TELEGRAM_BOT_TOKEN", None)
 
+    def test_struggled_solved_problem_surfaces_for_revision_even_when_concept_fresh(self):
+        now = time.time()
+        for r in self.conn.execute("SELECT name FROM concepts").fetchall():
+            self.conn.execute("UPDATE concepts SET last_practiced = ?, stability = 60.0 WHERE name = ?", (now, r["name"]))
+        # Solved 'coin-change' 4 days ago with rating=5 (Looked at Solution)
+        self.conn.execute("INSERT INTO solved (slug, solved_at, last_rating) VALUES ('coin-change', ?, 5)", (now - 4 * 86400,))
+        self.conn.commit()
+
+        with patch("spaced_dsa.notifier.send_whatsapp"):
+            scheduler.generate_daily_slate(self.conn, SAMPLE_CATALOG, dry_run=False)
+        today = dt.date.today().isoformat()
+        rev = self.conn.execute("SELECT slug, slot_type FROM daily_slate WHERE date = ? AND slot_type = 'revise:struggled'", (today,)).fetchone()
+        self.assertIsNotNone(rev)
+        self.assertEqual(rev["slug"], "coin-change")
+
 
 if __name__ == "__main__":
     unittest.main()

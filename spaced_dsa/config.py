@@ -10,7 +10,7 @@ ENV_PATH = BASE_DIR / ".env"
 
 DIFF_WEIGHT = {"Medium": 3.0, "Easy": 1.2, "Hard": 1.8}
 DIFF_RANK = {"Easy": 1, "Medium": 2, "Hard": 3}
-DECAY_THRESHOLD = 0.70
+DECAY_THRESHOLD = 0.80
 
 NON_DSA_TAGS = {"JavaScript", "Database", "Shell", "Concurrency", "pandas"}
 
