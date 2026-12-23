@@ -59,7 +59,7 @@ def setup_linux_systemd():
         "spaced-dsa-daily.service": f"[Unit]\nDescription=SpacedDSA Daily Slate\n\n[Service]\nType=oneshot\nWorkingDirectory={BASE_DIR}\nExecStart={py} {daemon} --daily\n",
         "spaced-dsa-daily.timer": "[Unit]\nDescription=Run SpacedDSA Daily Slate at 05:00\n\n[Timer]\nOnCalendar=*-*-* 05:00:00\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n",
         "spaced-dsa-remind.service": f"[Unit]\nDescription=SpacedDSA Conditional Reminder\n\n[Service]\nType=oneshot\nWorkingDirectory={BASE_DIR}\nExecStart={py} {daemon} --remind\n",
-        "spaced-dsa-remind.timer": "[Unit]\nDescription=Send SpacedDSA reminder at 12:00 and 20:00\n\n[Timer]\nOnCalendar=*-*-* 12:00:00\nOnCalendar=*-*-* 20:00:00\nPersistent=false\n\n[Install]\nWantedBy=timers.target\n",
+        "spaced-dsa-remind.timer": "[Unit]\nDescription=Send SpacedDSA reminder at 12:00, 17:00, and 22:00\n\n[Timer]\nOnCalendar=*-*-* 12:00:00\nOnCalendar=*-*-* 17:00:00\nOnCalendar=*-*-* 22:00:00\nPersistent=false\n\n[Install]\nWantedBy=timers.target\n",
         "spaced-dsa-sync.service": f"[Unit]\nDescription=SpacedDSA LeetCode Sync\n\n[Service]\nType=oneshot\nWorkingDirectory={BASE_DIR}\nExecStart={py} {daemon} --sync\n",
         "spaced-dsa-sync.timer": "[Unit]\nDescription=Sync LeetCode every 5 minutes\n\n[Timer]\nOnBootSec=1min\nOnUnitActiveSec=5min\n\n[Install]\nWantedBy=timers.target\n",
     }
@@ -93,7 +93,7 @@ def setup_macos_launchd():
 
     jobs = {
         "com.spaceddsa.daily.plist": plist("com.spaceddsa.daily", "--daily", "<key>StartCalendarInterval</key><dict><key>Hour</key><integer>5</integer><key>Minute</key><integer>0</integer></dict>"),
-        "com.spaceddsa.remind.plist": plist("com.spaceddsa.remind", "--remind", "<key>StartCalendarInterval</key><array><dict><key>Hour</key><integer>12</integer><key>Minute</key><integer>0</integer></dict><dict><key>Hour</key><integer>20</integer><key>Minute</key><integer>0</integer></dict></array>"),
+        "com.spaceddsa.remind.plist": plist("com.spaceddsa.remind", "--remind", "<key>StartCalendarInterval</key><array><dict><key>Hour</key><integer>12</integer><key>Minute</key><integer>0</integer></dict><dict><key>Hour</key><integer>17</integer><key>Minute</key><integer>0</integer></dict><dict><key>Hour</key><integer>22</integer><key>Minute</key><integer>0</integer></dict></array>"),
         "com.spaceddsa.sync.plist": plist("com.spaceddsa.sync", "--sync", "<key>StartInterval</key><integer>300</integer><key>RunAtLoad</key><true/>"),
     }
     for name, body in jobs.items():
@@ -113,7 +113,8 @@ def setup_windows_tasks():
     cmds = [
         ["schtasks", "/Create", "/TN", "SpacedDSA-Daily", "/TR", f'"{exe}" "{daemon}" --daily', "/SC", "DAILY", "/ST", "05:00", "/F"],
         ["schtasks", "/Create", "/TN", "SpacedDSA-Remind-Noon", "/TR", f'"{exe}" "{daemon}" --remind', "/SC", "DAILY", "/ST", "12:00", "/F"],
-        ["schtasks", "/Create", "/TN", "SpacedDSA-Remind-Night", "/TR", f'"{exe}" "{daemon}" --remind', "/SC", "DAILY", "/ST", "20:00", "/F"],
+        ["schtasks", "/Create", "/TN", "SpacedDSA-Remind-5PM", "/TR", f'"{exe}" "{daemon}" --remind', "/SC", "DAILY", "/ST", "17:00", "/F"],
+        ["schtasks", "/Create", "/TN", "SpacedDSA-Remind-10PM", "/TR", f'"{exe}" "{daemon}" --remind', "/SC", "DAILY", "/ST", "22:00", "/F"],
         ["schtasks", "/Create", "/TN", "SpacedDSA-Sync", "/TR", f'"{exe}" "{daemon}" --sync', "/SC", "MINUTE", "/MO", "5", "/F"],
     ]
     for cmd in cmds:

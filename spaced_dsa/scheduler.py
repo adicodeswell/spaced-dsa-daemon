@@ -41,7 +41,7 @@ def score_problem(prob, need_map, retr_map=None, skip_map=None, prefer_medium=Tr
 
 
 def pick_special_problem(unsolved, need_map, conn):
-    """Pick a 4th harder stretch problem (Hard-prioritized, multi-concept synthesis)."""
+    """Pick a 4th stretch problem (Hard-prioritized, bridging weak/4-5-rated concepts with strong ones)."""
     if not unsolved:
         return None
     hard_or_med = [p for p in unsolved if p["difficulty"] in ("Hard", "Medium")] or unsolved
@@ -49,14 +49,18 @@ def pick_special_problem(unsolved, need_map, conn):
         "SELECT name FROM concepts WHERE stability <= 7.0 OR skips > 0"
     ).fetchall()
     weak_set = {r["name"] for r in weak_rows}
+    strong_rows = conn.execute(
+        "SELECT name FROM concepts WHERE stability >= 15.0 AND skips = 0"
+    ).fetchall()
+    strong_set = {r["name"] for r in strong_rows}
 
     def special_score(p):
         diff_w = {"Hard": 3.5, "Medium": 2.0, "Easy": 0.5}.get(p["difficulty"], 1.0)
         tags = set(p.get("concepts", []))
         multi_bonus = min(len(tags), 4) * 0.6
-        weak_overlap = 1.2 if tags.intersection(weak_set) else 0.0
+        bridge_bonus = 1.6 if (tags.intersection(weak_set) and tags.intersection(strong_set)) else (1.0 if tags.intersection(weak_set) else 0.0)
         need_avg = sum(need_map.get(c, 0.5) for c in tags) / max(1, len(tags))
-        return diff_w * (1.0 + need_avg) + multi_bonus + weak_overlap
+        return diff_w * (1.0 + need_avg) + multi_bonus + bridge_bonus
 
     hard_or_med.sort(key=special_score, reverse=True)
     return hard_or_med[0]
@@ -177,11 +181,9 @@ def generate_daily_slate(conn, catalog, dry_run: bool = False):
     missed = [c for c, s in top_skipped[:3] if s > 0]
     lines = [f"*SpacedDSA Daily Slate ({today})*", "Pick at least 1 of 3 daily problems + 1 Special Challenge:"]
     for i, (slot_type, p) in enumerate(chosen, 1):
-        if slot_type == "special":
-            lines.append(f"\n{i}. *{p['title']}* [{p['difficulty']}] (special — blind challenge)\n   {p['leetcode_url']}")
-        else:
-            tags = ", ".join(p["concepts"][:3])
-            lines.append(f"\n{i}. *{p['title']}* [{p['difficulty']}] ({slot_type})\n   Topics: {tags}\n   {p['leetcode_url']}")
+        tags = ", ".join(p["concepts"][:3])
+        label = "special — stretch challenge" if slot_type == "special" else slot_type
+        lines.append(f"\n{i}. *{p['title']}* [{p['difficulty']}] ({label})\n   Topics: {tags}\n   {p['leetcode_url']}")
 
     if missed:
         ctx = llm.build_llm_context(conn, catalog)
@@ -205,12 +207,13 @@ def send_reminder(conn, catalog, dry_run: bool = False):
     if not rows:
         print(f"No slate found for {today}.")
         return
-    if any(r["status"] == "solved" for r in rows):
-        print("Daily target already met; skipping reminder.")
+    pending = [r for r in rows if r["status"] != "solved"]
+    if not pending:
+        print("All daily problems solved; skipping reminder.")
         return
     by_slug = {p["slug"]: p for p in catalog}
-    lines = [f"*SpacedDSA Reminder ({today})*", "You haven't solved a problem from today's slate yet:"]
-    for i, r in enumerate(rows, 1):
+    lines = [f"*SpacedDSA Reminder ({today})*", "Remaining problems from today's slate:"]
+    for i, r in enumerate(pending, 1):
         p = by_slug.get(r["slug"])
         if p:
             lines.append(f"{i}. *{p['title']}* [{p['difficulty']}] - {p['leetcode_url']}")

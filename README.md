@@ -122,7 +122,7 @@ USER_WHATSAPP_TO=whatsapp:+91XXXXXXXXXX
 #### Linux (`systemd --user`)
 Unit files in `~/.config/systemd/user/`:
 - `spaced-dsa-daily.timer` — Runs `--daily` at `05:00` every day (`Persistent=true`).
-- `spaced-dsa-remind.timer` — Runs `--remind` at `12:00` and `20:00` if nothing from today's slate is solved yet.
+- `spaced-dsa-remind.timer` — Runs `--remind` at `12:00`, `17:00`, and `22:00` for remaining unsolved problems from today's slate.
 - `spaced-dsa-sync.timer` — Runs `--sync` every 5 minutes.
 
 ```bash

@@ -193,13 +193,19 @@ class TestSpacedDSADaemon(unittest.TestCase):
 
     def test_conditional_reminder_only_when_unsolved(self):
         today = dt.date.today().isoformat()
+        self.conn.execute("INSERT INTO daily_slate (date, slug, slot_type, status) VALUES (?, 'two-sum', 'progressive', 'solved')", (today,))
         self.conn.execute("INSERT INTO daily_slate (date, slug, slot_type, status) VALUES (?, '3sum', 'progressive', 'pending')", (today,))
         self.conn.commit()
 
+        # Reminder should include only remaining '3sum', excluding solved 'two-sum'
         with patch.object(leetcode, "fetch_leetcode_recent_ac", return_value=[]), patch("spaced_dsa.notifier.send_whatsapp") as mock_wa:
             scheduler.send_reminder(self.conn, SAMPLE_CATALOG, dry_run=False)
             mock_wa.assert_called_once()
+            msg = mock_wa.call_args.args[0]
+            self.assertIn("3Sum", msg)
+            self.assertNotIn("Two Sum", msg)
 
+        # Once all are solved, reminder is silent
         self.conn.execute("UPDATE daily_slate SET status = 'solved' WHERE date = ? AND slug = '3sum'", (today,))
         self.conn.commit()
         with patch.object(leetcode, "fetch_leetcode_recent_ac", return_value=[]), patch("spaced_dsa.notifier.send_whatsapp") as mock_wa2:
@@ -273,7 +279,7 @@ class TestSpacedDSADaemon(unittest.TestCase):
 
         with patch("install.subprocess.run") as mock_run:
             inst.setup_windows_tasks()
-            self.assertEqual(mock_run.call_count, 4)
+            self.assertEqual(mock_run.call_count, 5)
             cmds = [" ".join(c.args[0]) for c in mock_run.call_args_list]
             self.assertTrue(any("SpacedDSA-Daily" in c and "05:00" in c for c in cmds))
             self.assertTrue(any("SpacedDSA-Sync" in c and "/MO 5" in c for c in cmds))
@@ -433,7 +439,7 @@ class TestSpacedDSADaemon(unittest.TestCase):
         spec = self.conn.execute("SELECT slug FROM daily_slate WHERE date = ? AND slot_type = 'special'", (today,)).fetchone()
         self.assertIsNotNone(spec)
         self.assertEqual(spec["slug"], "trapping-rain-water")
-        self.assertIn("special — blind challenge", mock_wa.call_args.args[0])
+        self.assertIn("special — stretch challenge", mock_wa.call_args.args[0])
 
 
 if __name__ == "__main__":
