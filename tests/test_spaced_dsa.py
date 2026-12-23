@@ -39,9 +39,11 @@ class TestSpacedDSADaemon(unittest.TestCase):
 
     def test_catalog_exists_and_sanitized(self):
         probs = cat_mod.load_catalog()
-        self.assertGreaterEqual(len(probs), 700)
+        self.assertGreaterEqual(len(probs), 680)
         diffs = {p["difficulty"] for p in probs}
         self.assertEqual(diffs, {"Easy", "Medium", "Hard"})
+        for p in probs:
+            self.assertTrue(set(p["concepts"]).isdisjoint(cat_mod.NON_DSA_TAGS))
         for py_file in Path(config.BASE_DIR / "spaced_dsa").glob("*.py"):
             txt = py_file.read_text(encoding="utf-8").lower()
             self.assertNotIn("algomaster", txt)

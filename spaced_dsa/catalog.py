@@ -22,11 +22,19 @@ def normalize_concepts(names: list[str]) -> list[str]:
     return out
 
 
+NON_DSA_TAGS = {"JavaScript", "Database", "Shell", "Concurrency", "pandas"}
+
+
 def load_catalog(catalog_path: Path | None = None):
     path = catalog_path or config.CATALOG_PATH
     if not path.exists():
         sys.exit(f"Missing {path}. Run catalog fetch first.")
-    catalog = json.loads(path.read_text(encoding="utf-8"))
-    for p in catalog:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    catalog = []
+    for p in raw:
+        raw_tags = set(p.get("concepts", []))
+        if raw_tags.intersection(NON_DSA_TAGS):
+            continue
         p["concepts"] = normalize_concepts(p.get("concepts", []))
+        catalog.append(p)
     return catalog
