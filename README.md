@@ -1,6 +1,16 @@
 # SpacedDSA Daemon
 
-A lightweight, cross-platform Python daemon that syncs your LeetCode submissions with a curated **713-problem DSA catalog**, selects **3 daily problems** using an FSRS-inspired forgetting curve and topic-avoidance tracker, and sends daily slates, solve confirmations, and 5-level mindset prompts via **WhatsApp (Twilio)** with cached **Groq LLM** coaching.
+A lightweight, cross-platform DSA practice coach that runs quietly on your laptop and sends personalized daily LeetCode problems to **Telegram** (with clickable feedback buttons) or **WhatsApp**.
+
+### Why It Exists (The Idea in Simple Terms)
+- **No Rigid Timers**: Instead of forcing you to revise every problem every 4–5 days, it tracks how fresh each **topic** (e.g., *Graph*, *DP*, *Trees*) is in your memory using a forgetting curve. If a topic is still fresh, you won't be nagged to revise it.
+- **Catches Topic Avoidance**: If you keep solving *Trees* and skipping *Graphs*, the daemon notices and gradually puts more *Graph* problems (stepping down to an easier on-ramp if needed) into your daily slate until you break through.
+- **3 + 2 Daily Batch & 1-at-a-Time Special Challenges**:
+  - Every morning at **5:00 AM**, you get **3 Medium-prioritized problems** + **1 harder Special Problem** (bridging weak and strong concepts).
+  - Solve all 3 daily problems → automatically unlocks **2 bonus problems** (max **5/day**).
+  - Solve the Special Problem → automatically unlocks **1 more Special Problem** (max **2/day**, one at a time).
+- **Nuanced 5-Level Mindset Feedback**: Whenever you get an `Accepted` submission on LeetCode (even outside the daily slate), the daemon sends a **1-tap 1–5 feedback prompt** (*1=Effortless* to *5=Looked at Solution*) so problems you needed hints/solutions for come back sooner.
+- **Smart Reminders**: Nudges you at **12:00 PM, 5:00 PM, and 10:00 PM** with *only* the problems you haven't solved today.
 
 ## Quick Start (One-Command Interactive Setup)
 
@@ -90,7 +100,10 @@ SpacedDSA separates **deterministic scheduling** (SQLite + FSRS/avoidance math) 
 3. **Daily 3-Problem Slate**:
    - **Slot 1 (`follow-up`)**: Chains onto the concepts of your most recent solve (`last_solved_slug`), prioritizing Medium follow-ups.
    - **Slot 2 (`focus` / `progressive`)**: Forces focus onto any concept with `skips >= 2`; otherwise picks the highest-need unsolved problem.
-   - **Slot 3 (`revise` / `progressive`)**: Surfaces a previously solved problem *only* when a practiced concept's retrievability drops below `0.70`; otherwise fills with a 3rd Medium-prioritized problem.
+### 4. Daily Replenishment & Reminders
+- **3 + 2 Daily Split**: Completing all 3 initial daily problems unlocks 2 `bonus` problems (max 5/day).
+- **Special Challenges (Max 2/day)**: Served 1 at a time; solving the first unlocks a second stretch problem.
+- **Reminders (`12:00 PM`, `5:00 PM`, `10:00 PM`)**: Exclude problems solved *today* while keeping overdue revision items until completed.
 
 ## Setup & Installation
 
@@ -188,8 +201,13 @@ python3 algo_daemon.py --remind
 # Sync recent LeetCode Accepted submissions and update mastery
 python3 algo_daemon.py --sync
 
-# Rate a solved problem (1=Effortless .. 5=Looked at Solution)
-python3 algo_daemon.py --rate coin-change 5
+   - **Slot 3 (`revise` / `progressive`)**: Surfaces a previously solved problem *only* when a practiced concept's retrievability drops below `0.70`; otherwise fills with a 3rd Medium-prioritized problem.
+
+# Updating After Local Changes
+```bash
+# Runs unit tests, commits, pushes to GitHub, and restarts the background server
+./update.sh "Your commit message"
+```
 
 # Log a struggle on today's slate and get a Groq hint + prerequisite
 python3 algo_daemon.py --stuck "struggling with state transitions in 2D DP"
