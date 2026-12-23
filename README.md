@@ -55,7 +55,7 @@ SpacedDSA separates **deterministic scheduling** (SQLite + FSRS/avoidance math) 
 1. **Concept-Level Forgetting Curve**:
    Each concept tracks `stability` (default `7.0` days), `last_practiced`, and `skips`:
    - **Retrievability**: $R = e^{-\text{days\_since} / \text{stability}}$ (never-practiced concepts default to `days_since = 30.0`).
-   - **On Solve (`--sync`)**: `stability` grows (`min(180.0, stability * 1.8)`), `last_practiced` updates, and `skips` resets to `0`.
+   - **On Solve (`--sync` + `--rate`)**: `--sync` updates `last_practiced`, resets `skips = 0`, and prompts you to rate the solve (`1 = Clean`, `2 = Struggled`, `3 = Looked at solution`). `--rate <slug> <1|2|3>` scales stability (`2.0×`, `1.15×`, or `0.55×`), and revisions prioritize problems with the highest rating (`3 > 2 > 1`).
    - **On Struggle (`--stuck`)**: `stability` halves (`max(2.0, stability * 0.5)`).
 
 2. **Avoidance, Canonical Concepts & Prerequisite DAG**:
@@ -166,6 +166,9 @@ python3 algo_daemon.py --remind
 
 # Sync recent LeetCode Accepted submissions and update mastery
 python3 algo_daemon.py --sync
+
+# Rate a solved problem (1=Clean, 2=Struggled, 3=Looked at solution)
+python3 algo_daemon.py --rate coin-change 3
 
 # Log a struggle on today's slate and get a Groq hint + prerequisite
 python3 algo_daemon.py --stuck "struggling with state transitions in 2D DP"

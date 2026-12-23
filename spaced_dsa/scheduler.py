@@ -112,7 +112,12 @@ def generate_daily_slate(conn, catalog, dry_run: bool = False):
         weak_concept = decaying[0][0]
         rev_pool = [p for p in catalog if p["slug"] in solved_slugs and weak_concept in p["concepts"]]
         if rev_pool:
-            rev_pool.sort(key=lambda p: config.DIFF_WEIGHT.get(p["difficulty"], 1.0), reverse=True)
+            rating_rows = conn.execute("SELECT slug, last_rating FROM solved").fetchall()
+            rating_map = {r["slug"]: r["last_rating"] for r in rating_rows}
+            rev_pool.sort(
+                key=lambda p: (rating_map.get(p["slug"], 1), config.DIFF_WEIGHT.get(p["difficulty"], 1.0)),
+                reverse=True,
+            )
             pr = rev_pool[0]
             if pr["slug"] not in chosen_slugs:
                 chosen.append((f"revise:{weak_concept}", pr))
@@ -178,6 +183,28 @@ def send_reminder(conn, catalog, dry_run: bool = False):
         if p:
             lines.append(f"{i}. *{p['title']}* [{p['difficulty']}] - {p['leetcode_url']}")
     notifier.send_whatsapp("\n".join(lines), dry_run=dry_run)
+
+
+def rate_problem(conn, catalog, slug: str, rating: int):
+    """Apply post-solve feedback: 1=Clean (2.0x), 2=Struggled (1.15x), 3=Looked at solution (0.55x)."""
+    if rating not in (1, 2, 3):
+        raise ValueError("Rating must be 1 (Clean), 2 (Struggled), or 3 (Looked at solution).")
+    mult = {1: 2.0, 2: 1.15, 3: 0.55}[rating]
+    floor = {1: 7.0, 2: 4.0, 3: 2.0}[rating]
+    by_slug = {p["slug"]: p for p in catalog}
+    today = dt.date.today().isoformat()
+
+    conn.execute("UPDATE daily_slate SET rating = ? WHERE date = ? AND slug = ?", (rating, today, slug))
+    conn.execute("UPDATE solved SET last_rating = ? WHERE slug = ?", (rating, slug))
+    if slug in by_slug:
+        for c in by_slug[slug]["concepts"]:
+            row = conn.execute("SELECT stability FROM concepts WHERE name = ?", (c,)).fetchone()
+            if row:
+                new_stab = max(floor, min(180.0, row["stability"] * mult))
+                conn.execute("UPDATE concepts SET stability = ? WHERE name = ?", (new_stab, c))
+    conn.commit()
+    labels = {1: "Clean", 2: "Struggled", 3: "Looked at solution"}
+    print(f"Rated '{slug}' as {rating} ({labels[rating]}); concept stability updated.")
 
 
 def print_stats(conn):

@@ -14,6 +14,7 @@ def main():
     parser.add_argument("--daily", action="store_true", help="Generate and send today's 3-problem slate")
     parser.add_argument("--remind", action="store_true", help="Remind via WhatsApp if no daily problem is solved yet")
     parser.add_argument("--stuck", type=str, help="Log where you are stuck on today's slate")
+    parser.add_argument("--rate", nargs=2, metavar=("SLUG", "RATING"), help="Rate solved problem: 1=Clean, 2=Struggled, 3=Looked at solution")
     parser.add_argument("--stats", action="store_true", help="Show top avoided/decaying concepts")
     parser.add_argument("--dry-run", action="store_true", help="Preview without sending WhatsApp or saving slate")
     args = parser.parse_args()
@@ -32,9 +33,11 @@ def main():
         scheduler.send_reminder(conn, probs, dry_run=args.dry_run)
     if args.stuck:
         llm.log_stuck(conn, probs, args.stuck)
+    if args.rate:
+        scheduler.rate_problem(conn, probs, args.rate[0], int(args.rate[1]))
     if args.stats:
         scheduler.print_stats(conn)
-    if not any([args.sync, args.backfill, args.daily, args.remind, args.stuck, args.stats]):
+    if not any([args.sync, args.backfill, args.daily, args.remind, args.stuck, args.rate, args.stats]):
         parser.print_help()
 
 

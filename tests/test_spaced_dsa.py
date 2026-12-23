@@ -145,10 +145,38 @@ class TestSpacedDSADaemon(unittest.TestCase):
 
         graph = self.conn.execute("SELECT skips, stability FROM concepts WHERE name = 'Graph'").fetchone()
         self.assertEqual(graph["skips"], 0)
-        self.assertAlmostEqual(graph["stability"], 12.6, places=1)
+        self.assertEqual(graph["stability"], 7.0)
         slate_status = self.conn.execute("SELECT status FROM daily_slate WHERE date = ? AND slug = 'course-schedule'", (today,)).fetchone()["status"]
         self.assertEqual(slate_status, "solved")
         mock_wa.assert_called_once()
+
+    def test_post_solve_rating_adjusts_stability_and_prioritizes_revision(self):
+        now = time.time()
+        self.conn.execute("UPDATE concepts SET stability = 10.0, last_practiced = ? WHERE name = 'Dynamic Programming'", (now - 10 * 86400,))
+        self.conn.execute("INSERT INTO solved (slug, solved_at, last_rating) VALUES ('climbing-stairs', ?, 1)", (now,))
+        self.conn.execute("INSERT INTO solved (slug, solved_at, last_rating) VALUES ('coin-change', ?, 1)", (now,))
+        self.conn.commit()
+
+        # Rating 3 (Looked at solution) shrinks stability (10.0 -> 5.5)
+        scheduler.rate_problem(self.conn, SAMPLE_CATALOG, "coin-change", 3)
+        dp = self.conn.execute("SELECT stability FROM concepts WHERE name = 'Dynamic Programming'").fetchone()
+        self.assertAlmostEqual(dp["stability"], 5.5, places=1)
+
+        # Revision should pick 'coin-change' (rating=3) over 'climbing-stairs' (rating=1)
+        for r in self.conn.execute("SELECT name FROM concepts WHERE name != 'Dynamic Programming'").fetchall():
+            self.conn.execute("UPDATE concepts SET last_practiced = ?, stability = 30.0 WHERE name = ?", (now, r["name"]))
+        self.conn.commit()
+        with patch("spaced_dsa.notifier.send_whatsapp"):
+            scheduler.generate_daily_slate(self.conn, SAMPLE_CATALOG, dry_run=False)
+        today = dt.date.today().isoformat()
+        rev = self.conn.execute("SELECT slug FROM daily_slate WHERE date = ? AND slot_type = 'revise:Dynamic Programming'", (today,)).fetchone()
+        self.assertIsNotNone(rev)
+        self.assertEqual(rev["slug"], "coin-change")
+
+        # Rating 1 (Clean) doubles stability (5.5 -> 11.0)
+        scheduler.rate_problem(self.conn, SAMPLE_CATALOG, "coin-change", 1)
+        dp2 = self.conn.execute("SELECT stability FROM concepts WHERE name = 'Dynamic Programming'").fetchone()
+        self.assertAlmostEqual(dp2["stability"], 11.0, places=1)
 
     def test_conditional_reminder_only_when_unsolved(self):
         today = dt.date.today().isoformat()

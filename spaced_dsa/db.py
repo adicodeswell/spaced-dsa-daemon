@@ -20,7 +20,8 @@ def get_db(db_path: Path | None = None):
         CREATE TABLE IF NOT EXISTS solved (
             slug TEXT PRIMARY KEY,
             solved_at REAL,
-            source TEXT DEFAULT 'leetcode'
+            source TEXT DEFAULT 'leetcode',
+            last_rating INTEGER DEFAULT 1
         );
         CREATE TABLE IF NOT EXISTS daily_slate (
             date TEXT,
@@ -28,6 +29,7 @@ def get_db(db_path: Path | None = None):
             slot_type TEXT,
             status TEXT DEFAULT 'pending',
             note TEXT DEFAULT '',
+            rating INTEGER DEFAULT 0,
             PRIMARY KEY (date, slug)
         );
         CREATE TABLE IF NOT EXISTS meta (
@@ -41,6 +43,14 @@ def get_db(db_path: Path | None = None):
         );
         """
     )
+    for stmt in (
+        "ALTER TABLE solved ADD COLUMN last_rating INTEGER DEFAULT 1",
+        "ALTER TABLE daily_slate ADD COLUMN rating INTEGER DEFAULT 0",
+    ):
+        try:
+            conn.execute(stmt)
+        except sqlite3.OperationalError:
+            pass
     return conn
 
 

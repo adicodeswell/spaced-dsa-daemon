@@ -122,11 +122,10 @@ def sync_leetcode(conn, catalog, dry_run: bool = False):
                         "SELECT stability, last_practiced FROM concepts WHERE name = ?", (c,)
                     ).fetchone()
                     if row:
-                        new_stab = min(180.0, row["stability"] * 1.8)
                         new_last = max(row["last_practiced"], ts)
                         conn.execute(
-                            "UPDATE concepts SET stability = ?, last_practiced = ?, skips = 0 WHERE name = ?",
-                            (new_stab, new_last, c),
+                            "UPDATE concepts SET last_practiced = ?, skips = 0 WHERE name = ?",
+                            (new_last, c),
                         )
                 conn.execute(
                     "INSERT OR REPLACE INTO meta (key, value) VALUES ('last_solved_slug', ?)",
@@ -146,6 +145,11 @@ def sync_leetcode(conn, catalog, dry_run: bool = False):
     conn.commit()
     print(f"Synced {len(recent)} recent AC submissions for {username}.")
     if newly_solved_today:
-        titles = ", ".join(p["title"] for p in newly_solved_today)
-        msg = f"Solved on LeetCode: {titles}\nConcept stability updated and skip counters reset."
-        notifier.send_whatsapp(msg, dry_run=dry_run)
+        lines = [
+            f"Solved on LeetCode: {', '.join(p['title'] for p in newly_solved_today)}",
+            "How did it go? Rate to tune your revision schedule:",
+            "1 = Clean (no hints) | 2 = Struggled | 3 = Looked at solution",
+        ]
+        for p in newly_solved_today:
+            lines.append(f"Run: python3 algo_daemon.py --rate {p['slug']} <1|2|3>")
+        notifier.send_whatsapp("\n".join(lines), dry_run=dry_run)
