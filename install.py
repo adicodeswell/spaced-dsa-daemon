@@ -219,7 +219,7 @@ def main():
             "LEETCODE_USERNAME": username,
             "LEETCODE_SESSION": session,
             "GROQ_API_KEY": groq_key,
-            "GROQ_MODEL": "llama-3.3-70b-versatile",
+            "GROQ_MODEL": "openai/gpt-oss-120b",
             "TELEGRAM_BOT_TOKEN": tg_token,
             "TELEGRAM_CHAT_ID": tg_chat_id,
             "TWILIO_ACCOUNT_SID": twilio_sid,

@@ -274,7 +274,7 @@ class TestSpacedDSADaemon(unittest.TestCase):
         self.assertEqual(inst.normalize_whatsapp_number("whatsapp:+14155238886"), "whatsapp:+14155238886")
 
         env_file = Path(self.tmp.name) / ".env"
-        inst.write_env_file({"LEETCODE_USERNAME": "dev_adijha", "GROQ_MODEL": "llama-3.3-70b-versatile"}, env_path=env_file)
+        inst.write_env_file({"LEETCODE_USERNAME": "dev_adijha", "GROQ_MODEL": "openai/gpt-oss-120b"}, env_path=env_file)
         self.assertIn("LEETCODE_USERNAME=dev_adijha", env_file.read_text(encoding="utf-8"))
 
         with patch("install.subprocess.run") as mock_run:

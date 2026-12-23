@@ -34,7 +34,7 @@ def call_groq(prompt: str, conn=None, ttl_hours: float = 168.0) -> str:
     api_key = os.getenv("GROQ_API_KEY", "").strip()
     if not api_key:
         return ""
-    model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+    model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
     cache_key = hashlib.sha256(f"{model}:{prompt}".encode("utf-8")).hexdigest()
 
     if conn is not None:
