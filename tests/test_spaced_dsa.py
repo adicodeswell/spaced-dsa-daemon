@@ -786,6 +786,25 @@ class TestSpacedDSADaemon(unittest.TestCase):
         self.assertEqual(rev["slug"], "lru-cache")
         self.assertEqual(rev["slot_type"], "revise:core-interview")
 
+    def test_sync_prompts_feedback_for_resolved_revision_problem(self):
+        now = time.time()
+        self.conn.execute(
+            "INSERT INTO solved (slug, solved_at, source, last_rating) VALUES ('two-sum', ?, 'backfill', 1)",
+            (now - 75 * 86400,),
+        )
+        self.conn.commit()
+
+        fake_ac = [{"title": "Two Sum", "titleSlug": "two-sum", "timestamp": str(int(now))}]
+        with patch.object(leetcode, "fetch_leetcode_recent_ac", return_value=fake_ac), \
+             patch("spaced_dsa.notifier.send_telegram_feedback", return_value=True) as mock_tg, \
+             patch("spaced_dsa.notifier.send_whatsapp"):
+            leetcode.sync_leetcode(self.conn, SAMPLE_CATALOG, dry_run=False)
+
+        mock_tg.assert_called_once_with("two-sum", "Two Sum", dry_run=False)
+        row = self.conn.execute("SELECT solved_at, source FROM solved WHERE slug = 'two-sum'").fetchone()
+        self.assertEqual(row["source"], "leetcode")
+        self.assertGreaterEqual(row["solved_at"], int(now) - 1)
+
 
 if __name__ == "__main__":
     unittest.main()

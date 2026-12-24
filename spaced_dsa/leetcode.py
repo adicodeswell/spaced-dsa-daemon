@@ -155,14 +155,19 @@ def sync_leetcode(conn, catalog, dry_run: bool = False):
     by_slug = {p["slug"]: p for p in catalog}
     recent = fetch_leetcode_recent_ac(username)
     today = dt.date.today().isoformat()
+    now = time.time()
+    last_sync_row = conn.execute("SELECT value FROM meta WHERE key = 'last_sync_at'").fetchone()
+    re_solve_cutoff = float(last_sync_row["value"]) - 60.0 if last_sync_row and last_sync_row["value"] else now - 3600.0
     newly_solved = []
 
     for sub in recent:
         slug = sub["titleSlug"]
         ts = float(sub["timestamp"])
-        existing = conn.execute("SELECT 1 FROM solved WHERE slug = ?", (slug,)).fetchone()
+        existing = conn.execute("SELECT solved_at FROM solved WHERE slug = ?", (slug,)).fetchone()
+        is_new_solve = existing is None
+        is_recent_resolve = existing is not None and ts > (existing["solved_at"] or 0.0) + 60.0 and ts >= re_solve_cutoff
 
-        if not existing:
+        if is_new_solve or is_recent_resolve:
             if slug not in by_slug:
                 details = fetch_question_details(slug)
                 if details:
@@ -171,10 +176,16 @@ def sync_leetcode(conn, catalog, dry_run: bool = False):
                         by_slug[slug] = added_prob
                         for c in added_prob["concepts"]:
                             conn.execute("INSERT OR IGNORE INTO concepts (name) VALUES (?)", (c,))
-            conn.execute(
-                "INSERT INTO solved (slug, solved_at, source) VALUES (?, ?, 'leetcode')",
-                (slug, ts),
-            )
+            if is_new_solve:
+                conn.execute(
+                    "INSERT INTO solved (slug, solved_at, source) VALUES (?, ?, 'leetcode')",
+                    (slug, ts),
+                )
+            else:
+                conn.execute(
+                    "UPDATE solved SET solved_at = ?, source = 'leetcode' WHERE slug = ?",
+                    (ts, slug),
+                )
             newly_solved.append(by_slug.get(slug, {"title": sub["title"], "slug": slug}))
             if slug in by_slug:
                 for c in by_slug[slug]["concepts"]:
@@ -201,6 +212,8 @@ def sync_leetcode(conn, catalog, dry_run: bool = False):
                 (today, slug),
             )
 
+    if not dry_run:
+        conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('last_sync_at', ?)", (str(now),))
     conn.commit()
     print(f"Synced {len(recent)} recent AC submissions for {username}.")
     if newly_solved:
