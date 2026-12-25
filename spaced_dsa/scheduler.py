@@ -145,11 +145,14 @@ def _pick_revision_problem(conn, catalog, solved_slugs, decaying, chosen_slugs, 
     return None
 
 
-def pick_special_problem(unsolved, need_map, conn):
-    """Pick a 4th stretch problem (Hard-prioritized, bridging weak/4-5-rated concepts with strong ones)."""
+def pick_special_problem(unsolved, need_map, conn, step_down_special: bool = False):
+    """Pick a 4th stretch problem (Hard-prioritized normally, or stepped down to doable Medium after a skipped special)."""
     if not unsolved:
         return None
-    hard_or_med = [p for p in unsolved if p["difficulty"] in ("Hard", "Medium")] or unsolved
+    if step_down_special:
+        pool = [p for p in unsolved if p["difficulty"] in ("Medium", "Easy")] or unsolved
+    else:
+        pool = [p for p in unsolved if p["difficulty"] in ("Hard", "Medium")] or unsolved
     weak_rows = conn.execute(
         "SELECT name FROM concepts WHERE stability <= 7.0 OR skips > 0"
     ).fetchall()
@@ -160,15 +163,20 @@ def pick_special_problem(unsolved, need_map, conn):
     strong_set = {r["name"] for r in strong_rows}
 
     def special_score(p):
-        diff_w = {"Hard": 3.5, "Medium": 2.0, "Easy": 0.5}.get(p["difficulty"], 1.0)
+        if step_down_special:
+            diff_w = {"Medium": 3.5, "Hard": 1.2, "Easy": 1.0}.get(p["difficulty"], 1.0)
+            ac_bonus = 0.8 if p.get("ac_rate", 50.0) >= 45.0 else 0.0
+        else:
+            diff_w = {"Hard": 3.5, "Medium": 2.0, "Easy": 0.5}.get(p["difficulty"], 1.0)
+            ac_bonus = 0.0
         tags = set(p.get("concepts", []))
         multi_bonus = min(len(tags), 4) * 0.6
         bridge_bonus = 1.6 if (tags.intersection(weak_set) and tags.intersection(strong_set)) else (1.0 if tags.intersection(weak_set) else 0.0)
         need_avg = sum(need_map.get(c, 0.5) for c in tags) / max(1, len(tags))
-        return diff_w * (1.0 + need_avg) + multi_bonus + bridge_bonus
+        return diff_w * (1.0 + need_avg) + multi_bonus + bridge_bonus + ac_bonus
 
-    hard_or_med.sort(key=special_score, reverse=True)
-    return hard_or_med[0]
+    pool.sort(key=special_score, reverse=True)
+    return pool[0]
 
 
 def generate_daily_slate(conn, catalog, dry_run: bool = False):
@@ -181,6 +189,17 @@ def generate_daily_slate(conn, catalog, dry_run: bool = False):
 
     db.rollup_previous_skips(conn, catalog, today)
     now = time.time()
+    cooldown_cutoff = (dt.date.fromisoformat(today) - dt.timedelta(days=4)).isoformat()
+    yesterday = (dt.date.fromisoformat(today) - dt.timedelta(days=1)).isoformat()
+    recent_skipped = conn.execute(
+        "SELECT date, slug, slot_type FROM daily_slate WHERE status = 'skipped' AND date >= ? AND date < ?",
+        (cooldown_cutoff, today),
+    ).fetchall()
+    recent_skipped_slugs = {r["slug"] for r in recent_skipped}
+    skipped_yesterday = [r for r in recent_skipped if r["date"] == yesterday]
+    step_down_special = any(r["slot_type"] == "special" for r in skipped_yesterday)
+    yesterday_skip_count = len(skipped_yesterday)
+
     solved_slugs = {r["slug"] for r in conn.execute("SELECT slug FROM solved").fetchall()}
     by_slug = {p["slug"]: p for p in catalog}
 
@@ -194,7 +213,8 @@ def generate_daily_slate(conn, catalog, dry_run: bool = False):
 
     unsolved_all = [p for p in catalog if p["slug"] not in solved_slugs]
     unlocked_tier = compute_unlocked_tier(conn)
-    unsolved = [p for p in unsolved_all if is_problem_allowed(p, unlocked_tier)] or unsolved_all
+    unsolved_allowed = [p for p in unsolved_all if is_problem_allowed(p, unlocked_tier)] or unsolved_all
+    unsolved = [p for p in unsolved_allowed if p["slug"] not in recent_skipped_slugs] or unsolved_allowed
     chosen = []
     chosen_slugs = set()
 
@@ -235,7 +255,7 @@ def generate_daily_slate(conn, catalog, dry_run: bool = False):
     # Slot 2: Highest-need / most-skipped concepts
     top_skipped = sorted(skip_map.items(), key=lambda x: x[1], reverse=True)
     forced_concept = top_skipped[0][0] if top_skipped and top_skipped[0][1] >= 2 else None
-    step_down = bool(forced_concept and skip_map[forced_concept] >= 3)
+    step_down = bool(forced_concept and skip_map[forced_concept] >= 3) or yesterday_skip_count >= 2
 
     candidates = [p for p in unsolved if p["slug"] not in chosen_slugs]
     if forced_concept:
@@ -273,9 +293,9 @@ def generate_daily_slate(conn, catalog, dry_run: bool = False):
         chosen.append(("progressive", pick))
         chosen_slugs.add(pick["slug"])
 
-    # Slot 4: 1 Special Problem (Harder stretch / multi-concept blind challenge)
+    # Slot 4: 1 Special Problem (Harder stretch / multi-concept blind challenge, or stepped down if skipped yesterday)
     rem_special = [p for p in unsolved if p["slug"] not in chosen_slugs]
-    special = pick_special_problem(rem_special, need_map, conn)
+    special = pick_special_problem(rem_special, need_map, conn, step_down_special=step_down_special)
     if special:
         chosen.append(("special", special))
         chosen_slugs.add(special["slug"])

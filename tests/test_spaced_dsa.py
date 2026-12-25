@@ -805,6 +805,44 @@ class TestSpacedDSADaemon(unittest.TestCase):
         self.assertEqual(row["source"], "leetcode")
         self.assertGreaterEqual(row["solved_at"], int(now) - 1)
 
+    def test_skipped_problems_enter_cooldown_step_down_and_resurface_after_days(self):
+        extra_cat = list(SAMPLE_CATALOG) + [
+            {"order": 500, "slug": "hard-special-1", "title": "Hard Special 1", "difficulty": "Hard", "ac_rate": 38.0, "concepts": ["Array", "Dynamic Programming"]},
+            {"order": 501, "slug": "med-special-2", "title": "Med Special 2", "difficulty": "Medium", "ac_rate": 58.0, "concepts": ["Array", "Two Pointers"]},
+        ]
+        db.seed_concepts(self.conn, extra_cat)
+        now = time.time()
+        for r in self.conn.execute("SELECT name FROM concepts").fetchall():
+            self.conn.execute("UPDATE concepts SET last_practiced = ?, stability = 10.0 WHERE name = ?", (now - 86400, r["name"]))
+        yesterday = (dt.date.today() - dt.timedelta(days=1)).isoformat()
+        self.conn.execute(
+            "INSERT INTO daily_slate (date, slug, slot_type, status) VALUES (?, 'hard-special-1', 'special', 'pending')",
+            (yesterday,),
+        )
+        self.conn.commit()
+
+        with patch("spaced_dsa.notifier.send_whatsapp"):
+            scheduler.generate_daily_slate(self.conn, extra_cat, dry_run=False)
+        today = dt.date.today().isoformat()
+        today_rows = self.conn.execute("SELECT slug, slot_type FROM daily_slate WHERE date = ?", (today,)).fetchall()
+        today_slugs = {r["slug"] for r in today_rows}
+        self.assertNotIn("hard-special-1", today_slugs)
+        sp_row = next((r for r in today_rows if r["slot_type"] == "special"), None)
+        self.assertIsNotNone(sp_row)
+        self.assertNotEqual(sp_row["slug"], "hard-special-1")
+        sp_prob = next(p for p in extra_cat if p["slug"] == sp_row["slug"])
+        self.assertEqual(sp_prob["difficulty"], "Medium")
+
+        # After 5 days (> 4-day cooldown), the skipped problem exits cooldown and is eligible again
+        five_days_ago = (dt.date.today() - dt.timedelta(days=5)).isoformat()
+        self.conn.execute("UPDATE daily_slate SET date = ? WHERE slug = 'hard-special-1'", (five_days_ago,))
+        self.conn.execute("DELETE FROM daily_slate WHERE date = ?", (today,))
+        self.conn.commit()
+        with patch("spaced_dsa.notifier.send_whatsapp"):
+            scheduler.generate_daily_slate(self.conn, extra_cat, dry_run=False)
+        today_slugs_after = {r["slug"] for r in self.conn.execute("SELECT slug FROM daily_slate WHERE date = ?", (today,)).fetchall()}
+        self.assertIn("hard-special-1", today_slugs_after)
+
 
 if __name__ == "__main__":
     unittest.main()
